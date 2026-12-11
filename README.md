@@ -1,3 +1,5 @@
+### This is all AI slop done as an experiment
+
 # Bazaar Tracker
 
 Collects Hypixel SkyBlock Bazaar data from the public API
