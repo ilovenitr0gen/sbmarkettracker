@@ -452,9 +452,7 @@ const CHARTS = [
   { title: "Estimated profit/day", fmt: fmtNum, zero: true, series: [
       { key: "profit_day", label: "Profit/day", color: "--series-1" } ] },
   { title: "Time at top before being beaten (rolling 1 hour)", fmt: fmtDur, axis: fmtDur, ticks: durTicks, zero: true, series: [
-      { key: "exp_profit", label: "Expected profit/day", fmt: fmtNum, fixed24: true },
-  { key: "roc", label: "Return per coin/day", fmt: fmtPct, fixed24: true },
-  { key: "sell_undercut_s", label: "Sell offer undercut", color: "--series-2" },
+      { key: "sell_undercut_s", label: "Sell offer undercut", color: "--series-2" },
       { key: "buy_overbid_s", label: "Buy order overbid", color: "--series-1" } ] },
 ];
 
@@ -545,7 +543,7 @@ class Chart {
     this.t0 = ts[0]; this.t1 = ts[ts.length - 1];
     if (this.t0 === this.t1) { this.t0 -= 30; this.t1 += 30; }
     let lo = Infinity, hi = -Infinity;
-    for (const ser of this.cfg.series) for (const v of s[ser.key]) if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    for (const ser of this.cfg.series) for (const v of (s[ser.key] || [])) if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; }
     if (this.cfg.zero && lo !== Infinity) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
     if (lo === Infinity) { lo = 0; hi = 1; }
     this.yTicks = (this.cfg.ticks || niceTicks)(lo, hi, 4);
@@ -582,7 +580,7 @@ class Chart {
     g.lineWidth = 2; g.lineJoin = "round"; g.lineCap = "round";
     const ends = [];
     for (const ser of this.cfg.series) {
-      const vals = s[ser.key];
+      const vals = s[ser.key] || [];
       g.strokeStyle = css(ser.color);
       g.beginPath();
       let pen = false, last = null;
@@ -621,7 +619,7 @@ class Chart {
     t.className = "t"; t.textContent = fmtDateTime(s.ts[i]);
     this.tip.appendChild(t);
     for (const ser of this.cfg.series) {
-      const v = s[ser.key][i];
+      const v = (s[ser.key] || [])[i];
       if (v != null) {
         const Y = this.y(v);
         g.fillStyle = css("--surface-1");
@@ -689,7 +687,9 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", dra
 
 // ---------- data ----------
 async function getJSON(url) {
-  const r = await fetch(url, { cache: "no-store" });
+  let r;
+  try { r = await fetch(url, { cache: "no-store" }); }
+  catch (e) { const err = new Error(e.message); err.network = true; throw err; }
   if (!r.ok) throw new Error(`${r.status} ${url}`);
   return r.json();
 }
@@ -724,7 +724,7 @@ async function appendNewPoints() {
   const id = state.selected;
   const data = await getJSON(`/api/series?product=${encodeURIComponent(id)}&since=${since}`);
   if (id !== state.selected || state.series !== s) return;
-  for (const k of Object.keys(s)) s[k].push(...data.series[k]);
+  for (const k of Object.keys(s)) s[k].push(...(data.series[k] || []));
   updateSub();
   drawCharts();
 }
@@ -752,7 +752,9 @@ async function poll() {
       }
     }
   } catch (err) {
-    document.getElementById("status").textContent = `Can't reach the server (${err.message}). Retrying…`;
+    document.getElementById("status").textContent = err.network
+      ? `Can't reach the server (${err.message}). Retrying…`
+      : `Page error: ${err.message}. Retrying…`;
   }
   setTimeout(poll, POLL_MS);
 }
