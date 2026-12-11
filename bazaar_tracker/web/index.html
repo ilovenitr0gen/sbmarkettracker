@@ -1,0 +1,763 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bazaar Tracker</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-0: #f5f5f4;
+    --surface-1: #ffffff;
+    --border: #e2e2e0;
+    --grid: #ececea;
+    --axis: #c9c9c6;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --row-hover: #f0f5fc;
+    --row-selected: #dcebfc;
+    --series-1: #257de0;
+    --series-2: #f47230;
+    --zero: #9a9a96;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface-0: #111111;
+      --surface-1: #191919;
+      --border: #2e2e2e;
+      --grid: #262626;
+      --axis: #444444;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --row-hover: #222a35;
+      --row-selected: #1d3555;
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --zero: #707070;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--surface-0); color: var(--text-primary);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 16px; padding: 12px 20px;
+    border-bottom: 1px solid var(--border); background: var(--surface-1);
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  #status { color: var(--text-secondary); }
+  main {
+    display: grid; grid-template-columns: minmax(660px, 55%) 1fr; gap: 16px;
+    padding: 16px 20px; height: calc(100vh - 47px);
+  }
+  @media (max-width: 1200px) {
+    main { grid-template-columns: 1fr; height: auto; }
+    #list-panel { height: 60vh; }
+  }
+  .panel {
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+    min-height: 0; display: flex; flex-direction: column;
+  }
+  #list-panel .controls { padding: 10px 12px; border-bottom: 1px solid var(--border); display: flex; gap: 10px; align-items: center; }
+  #search {
+    flex: 1; padding: 6px 10px; font: inherit; color: inherit; background: var(--surface-0);
+    border: 1px solid var(--border); border-radius: 6px;
+  }
+  #count { color: var(--text-secondary); white-space: nowrap; }
+  #list-panel .mode-row { padding-top: 0; }
+  #list-panel .controls:first-child { border-bottom: none; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .seg button {
+    font: inherit; color: var(--text-secondary); background: var(--surface-1); border: 0;
+    padding: 4px 12px; cursor: pointer;
+  }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button[aria-pressed="true"] { background: var(--row-selected); color: var(--text-primary); font-weight: 600; }
+  .mode-note { color: var(--text-secondary); }
+  #list-panel .index-row { padding: 8px 12px; gap: 16px; color: var(--text-secondary); }
+  .index-title { color: var(--text-primary); font-weight: 600; }
+  .index-row label { cursor: help; }
+  #list-panel .index-row { flex-wrap: wrap; }
+  .index-row input {
+    width: 64px; padding: 3px 6px; font: inherit; color: var(--text-primary); background: var(--surface-0);
+    border: 1px solid var(--border); border-radius: 6px; text-align: right; cursor: text;
+  }
+  .tag {
+    display: inline-block; font-size: 10px; line-height: 1; padding: 2px 4px; margin-left: 4px;
+    border-radius: 4px; border: 1px solid var(--axis); color: var(--text-secondary); font-weight: 500;
+    vertical-align: 1px; white-space: nowrap;
+  }
+  /* Same width for "now" and "24h avg", so flipping the switch never reflows the header. */
+  .tag.switch { border-color: var(--series-1); color: var(--text-primary); min-width: 5em; text-align: center; }
+  .table-wrap { overflow: auto; flex: 1; }
+  /* Fixed layout: column widths never depend on the values shown, so switching modes or
+     new snapshots can't make columns jump. Narrow windows scroll sideways instead. */
+  table { border-collapse: collapse; width: 100%; min-width: 1060px; table-layout: fixed;
+          font-size: 12px; font-variant-numeric: tabular-nums; }
+  th:first-child { width: 190px; }
+  td { overflow: hidden; text-overflow: ellipsis; }
+  th, td { padding: 5px 7px; text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  td:first-child { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+  thead th {
+    position: sticky; top: 0; background: var(--surface-1); color: var(--text-secondary);
+    font-weight: 500; border-bottom: 1px solid var(--border); cursor: pointer; user-select: none;
+    white-space: normal; vertical-align: bottom;
+  }
+  thead th:hover { color: var(--text-primary); }
+  thead th[aria-sort="ascending"]::after { content: " ▲"; font-size: 9px; }
+  thead th[aria-sort="descending"]::after { content: " ▼"; font-size: 9px; }
+  tbody tr { cursor: pointer; border-bottom: 1px solid var(--grid); }
+  tbody tr:hover { background: var(--row-hover); }
+  tbody tr[aria-selected="true"] { background: var(--row-selected); }
+  tbody tr:focus { outline: 2px solid var(--series-1); outline-offset: -2px; }
+  td.na { color: var(--text-secondary); }
+  #chart-panel { overflow: auto; padding: 12px 16px; }
+  #chart-panel h2 { font-size: 15px; margin: 0 0 2px; font-weight: 600; }
+  #chart-sub { color: var(--text-secondary); margin-bottom: 8px; }
+  .chart { position: relative; margin-bottom: 14px; }
+  .chart-head { display: flex; gap: 14px; align-items: baseline; margin-bottom: 2px; }
+  .chart-title { font-weight: 600; }
+  .legend { display: flex; gap: 12px; color: var(--text-secondary); }
+  .key { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 5px; border-radius: 1px; }
+  .canvas-box { position: relative; height: 170px; }
+  .canvas-box canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .tooltip {
+    position: absolute; pointer-events: none; display: none; z-index: 2;
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 8px; box-shadow: 0 2px 8px rgba(0,0,0,.12); font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .tooltip .t { color: var(--text-secondary); margin-bottom: 2px; }
+  .tooltip .row { display: flex; align-items: center; gap: 6px; }
+  .tooltip .row b { font-weight: 600; }
+  .tooltip .row span.l { color: var(--text-secondary); }
+  .empty { color: var(--text-secondary); padding: 40px 0; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Bazaar Tracker</h1>
+  <span id="status">Loading…</span>
+</header>
+<main>
+  <section class="panel" id="list-panel" aria-label="Products">
+    <div class="controls">
+      <input id="search" type="search" placeholder="Filter products…" aria-label="Filter products">
+      <span id="count"></span>
+    </div>
+    <div class="controls mode-row">
+      <div class="seg" role="group" aria-label="Values shown">
+        <button type="button" data-mode="current" aria-pressed="true">Current</button>
+        <button type="button" data-mode="avg" aria-pressed="false">24h average</button>
+      </div>
+      <span class="mode-note">Switches the columns tagged <span class="tag switch">now</span></span>
+    </div>
+    <div class="controls index-row">
+      <span class="index-title">Expected profit/day and return per coin:</span>
+      <label title="How often you check your orders and relist at the top. Longer gaps mean more time sitting undercut, so a smaller share of the volume.">
+        Relist every <input id="relist" type="number" min="1" step="1" value="300"> seconds
+      </label>
+      <label title="How cautious to be about the margin. The margin used is the 24h average minus this many standard deviations: 0 = average margin, 1 = roughly a bad hour (about the 16th percentile), 2 = close to the worst seen.">
+        Risk caution <input id="caution" type="number" min="0" step="0.5" value="1"> std devs
+      </label>
+      <label title="Some books only have token bids (a buy order of a coin or so against a sell offer of thousands), which makes the margin meaningless. Items whose 24h weighted buy order is below this percentage of the 24h weighted sell offer show n/a in these two columns.">
+        Skip items whose buy order is below <input id="minratio" type="number" min="0" max="100" step="1" value="5">% of the sell offer
+      </label>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr id="head-row"></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel" id="chart-panel" aria-label="Graphs">
+    <h2 id="product-name">Select a product</h2>
+    <div id="chart-sub"></div>
+    <div id="charts"></div>
+  </section>
+</main>
+<script>
+"use strict";
+
+const POLL_MS = 10000;
+
+// ---------- formatting ----------
+const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 2 });
+const plain1 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const int = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+function fmtNum(v) {
+  if (v == null || !isFinite(v)) return "–";
+  return Math.abs(v) >= 1e5 ? compact.format(v) : plain1.format(v);
+}
+function fmtPct(v) {
+  if (v == null || !isFinite(v)) return "–";
+  return (Math.abs(v) >= 1e4 ? compact.format(v) : v.toFixed(2)) + "%";
+}
+const axisNum = v => compact.format(v);
+const axisPct = v => compact.format(v) + "%";
+function fmtInt(v) { return v == null ? "–" : (Math.abs(v) >= 1e6 ? compact.format(v) : int.format(v)); }
+function fmtDur(sec) {
+  if (sec == null || !isFinite(sec)) return "–";
+  // Round before splitting into units, so 599.6 s shows as "10m", never "9m 60s".
+  const S = Math.round(sec);
+  if (S < 60) return S + "s";
+  if (S < 3600) { const m = Math.floor(S / 60), r = S % 60; return r ? `${m}m ${r}s` : `${m}m`; }
+  const M = Math.round(sec / 60);
+  if (M < 24 * 60) { const h = Math.floor(M / 60), r = M % 60; return r ? `${h}h ${r}m` : `${h}h`; }
+  return (sec / 86400).toFixed(1) + "d";
+}
+function durTicks(lo, hi, n) {
+  const steps = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
+  const raw = Math.max(hi - lo, 1) / n;
+  const step = steps.find(s => s >= raw) || Math.ceil(raw / 86400) * 86400;
+  const ticks = [];
+  for (let t = Math.floor(lo / step) * step; t <= Math.ceil(hi / step) * step + 1e-9; t += step) ticks.push(t);
+  if (ticks.length < 2) ticks.push(ticks[0] + step);
+  return ticks;
+}
+function fmtTime(ts) { return new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
+function fmtDateTime(ts) {
+  return new Date(ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+function prettyName(id) {
+  return id.toLowerCase().split("_").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+}
+
+// ---------- product list ----------
+const COLUMNS = [
+  { key: "product", label: "Product", fmt: v => prettyName(v) },
+  { key: "buy_order", label: "Buy order", fmt: fmtNum, avg: true },
+  { key: "sell_offer", label: "Sell offer", fmt: fmtNum, avg: true },
+  { key: "margin", label: "Margin", fmt: fmtNum, avg: true },
+  { key: "margin_pct", label: "Margin %", fmt: fmtPct, avg: true },
+  { key: "buy_volume_week", label: "Insta-buys/wk", fmt: fmtInt, avg: true },
+  { key: "sell_volume_week", label: "Insta-sells/wk", fmt: fmtInt, avg: true },
+  { key: "profit_day", label: "Profit/day", fmt: fmtNum, avg: true },
+  { key: "exp_profit", label: "Expected profit/day", fmt: fmtNum, fixed24: true },
+  { key: "roc", label: "Return per coin/day", fmt: fmtPct, fixed24: true },
+  { key: "sell_undercut_s", label: "Sell offer: time before undercut", fmt: fmtDur, side: "sell_undercut", verb: "undercuts" },
+  { key: "buy_overbid_s", label: "Buy order: time before overbid", fmt: fmtDur, side: "buy_overbid", verb: "overbids" },
+];
+
+const state = {
+  products: [], latestTs: null, tax: null,
+  sortKey: "profit_day", sortDir: -1, filter: "", mode: "current",
+  selected: null, series: null, hoverTs: null,
+};
+
+const headRow = document.getElementById("head-row");
+const rowsEl = document.getElementById("rows");
+for (const col of COLUMNS) {
+  const th = document.createElement("th");
+  th.textContent = col.label;
+  if (col.avg || col.side || col.fixed24) {
+    const tag = document.createElement("span");
+    tag.className = col.avg ? "tag switch" : "tag";
+    tag.textContent = col.avg ? "now" : "24h";
+    th.appendChild(tag);
+    col.tagEl = tag;
+  }
+  th.title = col.avg ? "Follows the Current / 24h average switch"
+    : col.fixed24 ? "Built from 24-hour figures; uses the Relist every and Risk caution inputs"
+    : col.side ? "Always measured over the last 24 hours" : "";
+  th.dataset.key = col.key;
+  th.tabIndex = 0;
+  th.addEventListener("click", () => setSort(col.key));
+  th.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSort(col.key); } });
+  headRow.appendChild(th);
+}
+
+function val(p, col) {
+  if (col.key === "exp_profit") return expProfit(p).value;
+  if (col.key === "roc") return returnPerCoin(p).value;
+  return state.mode === "avg" && col.avg ? p["avg_" + col.key] : p[col.key];
+}
+
+// Expected realised profit/day = risk-adjusted margin x daily volume x share of time at the top.
+//   margin used = 24h mean margin - (risk caution) x 24h std dev of margin
+//   volume      = min(24h avg insta-buys, insta-sells) per week / 7
+//   top share   = (1 - e^(-rate x R)) / (rate x R) for each side (undercuts as a Poisson process,
+//                 relisting every R seconds); the smaller of the two sides is used.
+function topShare(rate, R) {
+  if (rate == null) return null;
+  const x = rate * R;
+  return x < 1e-9 ? 1 : (1 - Math.exp(-x)) / x;
+}
+// Both estimate columns use Hypixel's weighted prices (24h), which a single token order
+// barely moves, and skip books whose weighted bid/ask ratio is below the page's cut-off.
+function skipped(p) {
+  return p.avg_w_ratio == null || p.avg_w_ratio < state.minRatio;
+}
+function expProfit(p) {
+  const R = state.relist, k = state.caution;
+  if (skipped(p)) return { value: null, skipped: true };
+  const mu = p.avg_w_margin, sd = p.avg_w_margin_sd;
+  const fs = topShare(p.sell_beaten_rate, R), fb = topShare(p.buy_beaten_rate, R);
+  if (mu == null || sd == null || fs == null || fb == null || p.avg_buy_volume_week == null) return { value: null };
+  const margin = mu - k * sd;
+  const perDay = Math.min(p.avg_buy_volume_week, p.avg_sell_volume_week) / 7;
+  const share = Math.min(fs, fb);
+  return { value: margin * perDay * share, margin, mu, sd, perDay, share };
+}
+
+// Return per coin/day = (risk-adjusted margin / buy price) x flips per day.
+//   your fill rates: buy orders fill from insta-sells, sell offers fill from insta-buys,
+//                    each times that side's share of time at the top (items per second)
+//   order size q   = max(1, what the slower side fills in one relist interval, rounded up)
+//   holding time H = q / buy fill rate + q / sell fill rate (coins are tied up the whole cycle)
+function returnPerCoin(p) {
+  const R = state.relist, k = state.caution;
+  if (skipped(p)) return { value: null, skipped: true };
+  const mu = p.avg_w_margin, sd = p.avg_w_margin_sd, b = p.avg_w_buy_order;
+  const fb = topShare(p.buy_beaten_rate, R), fs = topShare(p.sell_beaten_rate, R);
+  if (mu == null || sd == null || b == null || fb == null || fs == null
+      || p.avg_buy_volume_week == null || p.avg_sell_volume_week == null) return { value: null };
+  const week = 7 * 86400;
+  const fillBuy = p.avg_sell_volume_week / week * fb;   // our buy order fills, items/s
+  const fillSell = p.avg_buy_volume_week / week * fs;   // our sell offer fills, items/s
+  const marginPct = (mu - k * sd) / b * 100;
+  if (fillBuy <= 0 || fillSell <= 0) return { value: 0, marginPct, q: null, H: Infinity };
+  const q = Math.max(1, Math.ceil(Math.min(fillBuy, fillSell) * R));
+  const H = q / fillBuy + q / fillSell;
+  return { value: marginPct * 86400 / H, marginPct, q, H };
+}
+
+state.relist = 300; state.caution = 1; state.minRatio = 0.05;
+for (const [id, key, min, scale] of [["relist", "relist", 1, 1], ["caution", "caution", 0, 1], ["minratio", "minRatio", 0, 0.01]]) {
+  document.getElementById(id).addEventListener("input", e => {
+    const v = parseFloat(e.target.value);
+    if (isFinite(v) && v >= min) { state[key] = v * scale; renderList(); }
+  });
+}
+function skipNote(p) {
+  return p.avg_w_ratio == null ? "No weighted prices in the last 24h"
+    : `Skipped: weighted buy order is ${(p.avg_w_ratio * 100).toFixed(p.avg_w_ratio < 0.01 ? 4 : 1)}% of the sell offer`
+      + ` (cut-off ${+(state.minRatio * 100).toFixed(2)}%)`;
+}
+
+for (const b of document.querySelectorAll(".seg button")) {
+  b.addEventListener("click", () => {
+    state.mode = b.dataset.mode;
+    for (const o of document.querySelectorAll(".seg button")) o.setAttribute("aria-pressed", o === b ? "true" : "false");
+    const label = state.mode === "avg" ? "24h avg" : "now";
+    for (const c of COLUMNS) if (c.avg) c.tagEl.textContent = label;
+    document.querySelector(".mode-note .tag").textContent = label;
+    renderList();
+  });
+}
+
+function setSort(key) {
+  if (state.sortKey === key) state.sortDir *= -1;
+  else { state.sortKey = key; state.sortDir = key === "product" ? 1 : -1; }
+  renderList();
+}
+
+document.getElementById("search").addEventListener("input", e => {
+  state.filter = e.target.value.trim().toLowerCase();
+  renderList();
+});
+
+function sortedFiltered() {
+  const f = state.filter;
+  const list = f
+    ? state.products.filter(p => p.product.toLowerCase().includes(f.replace(/ /g, "_")) || prettyName(p.product).toLowerCase().includes(f))
+    : state.products.slice();
+  const k = state.sortKey, d = state.sortDir;
+  const col = COLUMNS.find(c => c.key === k);
+  list.sort((a, b) => {
+    const x = val(a, col), y = val(b, col);
+    if (x == null && y == null) return 0;
+    if (x == null) return 1;   // missing values always last
+    if (y == null) return -1;
+    if (typeof x === "string") return d * x.localeCompare(y);
+    return d * (x - y);
+  });
+  return list;
+}
+
+function renderList() {
+  for (const th of headRow.children) {
+    th.setAttribute("aria-sort", th.dataset.key === state.sortKey ? (state.sortDir > 0 ? "ascending" : "descending") : "none");
+  }
+  const list = sortedFiltered();
+  document.getElementById("count").textContent = `${list.length} of ${state.products.length}`;
+  const frag = document.createDocumentFragment();
+  for (const p of list) {
+    const tr = document.createElement("tr");
+    tr.tabIndex = 0;
+    tr.dataset.product = p.product;
+    tr.setAttribute("aria-selected", p.product === state.selected ? "true" : "false");
+    for (const col of COLUMNS) {
+      const td = document.createElement("td");
+      const v = val(p, col);
+      td.textContent = col.fmt(v);
+      if (v == null) td.className = "na";
+      if (col.key === "product") td.title = p.product;
+      if ((col.key === "exp_profit" || col.key === "roc") && skipped(p)) {
+        td.textContent = "n/a";
+        td.title = skipNote(p);
+      } else if (col.key === "exp_profit") {
+        const e = expProfit(p);
+        td.title = e.value == null ? "Not enough data in the last 24h"
+          : `${fmtNum(e.margin)} margin at weighted prices (avg ${fmtNum(e.mu)} − ${state.caution} × ${fmtNum(e.sd)})`
+            + ` × ${fmtInt(Math.round(e.perDay))} items/day × ${(e.share * 100).toFixed(0)}% time at top`;
+      }
+      else if (col.key === "roc") {
+        const e = returnPerCoin(p);
+        td.title = e.value == null ? "Not enough data in the last 24h"
+          : e.q == null ? "No fills on one side in the last 24h"
+          : `${fmtPct(e.marginPct)} per flip × ${(86400 / e.H).toFixed(2)} flips/day`
+            + ` (orders of ${fmtNum(e.q)} items, ${fmtDur(e.H)} per buy-and-sell cycle)`;
+      }
+      if (col.side) {
+        const ev = p[col.side + "_events"], ex = p[col.side + "_exposure_s"];
+        td.title = `Last 24h: ${ev} ${col.verb} in ${fmtDur(ex)} at the top`;
+        if (v == null && ex > 0) td.textContent = "none seen";
+      }
+      tr.appendChild(td);
+    }
+    frag.appendChild(tr);
+  }
+  rowsEl.replaceChildren(frag);
+}
+
+rowsEl.addEventListener("click", e => {
+  const tr = e.target.closest("tr");
+  if (tr) selectProduct(tr.dataset.product);
+});
+rowsEl.addEventListener("keydown", e => {
+  const tr = e.target.closest("tr");
+  if (!tr) return;
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectProduct(tr.dataset.product); }
+  else if (e.key === "ArrowDown" && tr.nextElementSibling) { e.preventDefault(); tr.nextElementSibling.focus(); selectProduct(tr.nextElementSibling.dataset.product); }
+  else if (e.key === "ArrowUp" && tr.previousElementSibling) { e.preventDefault(); tr.previousElementSibling.focus(); selectProduct(tr.previousElementSibling.dataset.product); }
+});
+
+// ---------- charts ----------
+const CHARTS = [
+  { title: "Buy order and sell offer", fmt: fmtNum, series: [
+      { key: "buy_order", label: "Buy order", color: "--series-1" },
+      { key: "sell_offer", label: "Sell offer", color: "--series-2" } ] },
+  { title: "Margin (after tax)", fmt: fmtNum, zero: true, series: [
+      { key: "margin", label: "Margin", color: "--series-1" } ] },
+  { title: "Margin %", fmt: fmtPct, axis: axisPct, zero: true, series: [
+      { key: "margin_pct", label: "Margin %", color: "--series-1" } ] },
+  { title: "Volume (items per week)", fmt: fmtInt, series: [
+      { key: "buy_volume_week", label: "Insta-buys", color: "--series-1" },
+      { key: "sell_volume_week", label: "Insta-sells", color: "--series-2" } ] },
+  { title: "Estimated profit/day", fmt: fmtNum, zero: true, series: [
+      { key: "profit_day", label: "Profit/day", color: "--series-1" } ] },
+  { title: "Time at top before being beaten (rolling 1 hour)", fmt: fmtDur, axis: fmtDur, ticks: durTicks, zero: true, series: [
+      { key: "exp_profit", label: "Expected profit/day", fmt: fmtNum, fixed24: true },
+  { key: "roc", label: "Return per coin/day", fmt: fmtPct, fixed24: true },
+  { key: "sell_undercut_s", label: "Sell offer undercut", color: "--series-2" },
+      { key: "buy_overbid_s", label: "Buy order overbid", color: "--series-1" } ] },
+];
+
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const PAD = { l: 62, r: 74, t: 8, b: 22 };
+
+function niceTicks(lo, hi, n) {
+  if (lo === hi) { const d = Math.abs(lo) || 1; lo -= d * 0.5; hi += d * 0.5; }
+  const raw = (hi - lo) / n;
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+  const t0 = Math.floor(lo / step) * step, t1 = Math.ceil(hi / step) * step;
+  const ticks = [];
+  for (let t = t0; t <= t1 + step * 1e-9; t += step) ticks.push(+t.toPrecision(12));
+  return ticks;
+}
+
+function timeTicks(t0, t1, width) {
+  const steps = [60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800];
+  const maxTicks = Math.max(2, Math.floor(width / 90));
+  const step = steps.find(s => (t1 - t0) / s <= maxTicks) || 86400 * 7;
+  const offset = new Date().getTimezoneOffset() * 60;  // align to local clock
+  const ticks = [];
+  for (let t = Math.ceil((t0 - offset) / step) * step + offset; t <= t1; t += step) ticks.push(t);
+  return { ticks, step };
+}
+
+function fmtTick(t, step) {
+  const d = new Date(t * 1000);
+  if (step >= 86400) return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const hm = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  if (d.getHours() === 0 && d.getMinutes() === 0) return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return hm;
+}
+
+class Chart {
+  constructor(cfg, root) {
+    this.cfg = cfg;
+    const wrap = document.createElement("div");
+    wrap.className = "chart";
+    const head = document.createElement("div");
+    head.className = "chart-head";
+    const title = document.createElement("span");
+    title.className = "chart-title";
+    title.textContent = cfg.title;
+    head.appendChild(title);
+    if (cfg.series.length > 1) {
+      const legend = document.createElement("span");
+      legend.className = "legend";
+      for (const s of cfg.series) {
+        const item = document.createElement("span");
+        const key = document.createElement("span");
+        key.className = "key";
+        key.style.background = `var(${s.color})`;
+        item.append(key, document.createTextNode(s.label));
+        legend.appendChild(item);
+      }
+      head.appendChild(legend);
+    }
+    this.box = document.createElement("div");
+    this.box.className = "canvas-box";
+    this.base = document.createElement("canvas");
+    this.over = document.createElement("canvas");
+    this.base.setAttribute("role", "img");
+    this.base.setAttribute("aria-label", cfg.title);
+    this.tip = document.createElement("div");
+    this.tip.className = "tooltip";
+    this.box.append(this.base, this.over, this.tip);
+    wrap.append(head, this.box);
+    root.appendChild(wrap);
+    this.over.addEventListener("pointermove", e => onHover(this, e));
+    this.over.addEventListener("pointerleave", () => setHover(null));
+  }
+
+  resize() {
+    const r = this.box.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    this.w = r.width; this.h = r.height;
+    for (const c of [this.base, this.over]) {
+      c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+      c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+  }
+
+  // x/y scales from the current series
+  layout(s) {
+    const ts = s.ts;
+    this.t0 = ts[0]; this.t1 = ts[ts.length - 1];
+    if (this.t0 === this.t1) { this.t0 -= 30; this.t1 += 30; }
+    let lo = Infinity, hi = -Infinity;
+    for (const ser of this.cfg.series) for (const v of s[ser.key]) if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (this.cfg.zero && lo !== Infinity) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+    if (lo === Infinity) { lo = 0; hi = 1; }
+    this.yTicks = (this.cfg.ticks || niceTicks)(lo, hi, 4);
+    this.y0 = this.yTicks[0]; this.y1 = this.yTicks[this.yTicks.length - 1];
+  }
+  x(t) { return PAD.l + (t - this.t0) / (this.t1 - this.t0) * (this.w - PAD.l - PAD.r); }
+  y(v) { return this.h - PAD.b - (v - this.y0) / (this.y1 - this.y0) * (this.h - PAD.t - PAD.b); }
+
+  draw(s) {
+    this.resize();
+    const g = this.base.getContext("2d");
+    g.clearRect(0, 0, this.w, this.h);
+    if (!s || s.ts.length === 0) return;
+    this.layout(s);
+    g.font = "11px system-ui, sans-serif";
+    // grid + y labels
+    g.lineWidth = 1;
+    g.textAlign = "right"; g.textBaseline = "middle"; g.fillStyle = css("--text-secondary");
+    for (const t of this.yTicks) {
+      const y = Math.round(this.y(t)) + 0.5;
+      g.strokeStyle = (this.cfg.zero && t === 0) ? css("--zero") : css("--grid");
+      g.beginPath(); g.moveTo(PAD.l, y); g.lineTo(this.w - PAD.r, y); g.stroke();
+      g.fillText((this.cfg.axis || axisNum)(t), PAD.l - 6, y);
+    }
+    // x axis + labels
+    g.strokeStyle = css("--axis");
+    const yb = Math.round(this.h - PAD.b) + 0.5;
+    g.beginPath(); g.moveTo(PAD.l, yb); g.lineTo(this.w - PAD.r, yb); g.stroke();
+    g.textAlign = "center"; g.textBaseline = "top";
+    const { ticks, step } = timeTicks(this.t0, this.t1, this.w - PAD.l - PAD.r);
+    for (const t of ticks) g.fillText(fmtTick(t, step), this.x(t), this.h - PAD.b + 5);
+    // lines; break on missing values and on collection gaps
+    const gap = gapThreshold(s.ts);
+    g.lineWidth = 2; g.lineJoin = "round"; g.lineCap = "round";
+    const ends = [];
+    for (const ser of this.cfg.series) {
+      const vals = s[ser.key];
+      g.strokeStyle = css(ser.color);
+      g.beginPath();
+      let pen = false, last = null;
+      for (let i = 0; i < vals.length; i++) {
+        const v = vals[i];
+        if (v == null || (i > 0 && s.ts[i] - s.ts[i - 1] > gap)) pen = false;
+        if (v == null) continue;
+        const X = this.x(s.ts[i]), Y = this.y(v);
+        if (pen) g.lineTo(X, Y); else { g.moveTo(X, Y); if (i === vals.length - 1 || vals[i + 1] == null) g.lineTo(X + 0.01, Y); }
+        pen = true; last = { y: Y, v };
+      }
+      g.stroke();
+      if (last) ends.push({ ser, y: last.y, v: last.v });
+    }
+    // direct labels at line ends (right gutter), nudged apart so they never overlap
+    ends.sort((a, b) => a.y - b.y);
+    for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 13) ends[i].y = ends[i - 1].y + 13;
+    g.textAlign = "left"; g.textBaseline = "middle";
+    for (const e of ends) {
+      g.fillStyle = css(e.ser.color);
+      g.fillRect(this.w - PAD.r + 4, e.y - 1, 8, 2);
+      g.fillStyle = css("--text-primary");
+      g.fillText(this.cfg.fmt(e.v), this.w - PAD.r + 15, e.y);
+    }
+  }
+
+  drawHover(s, i) {
+    const g = this.over.getContext("2d");
+    g.clearRect(0, 0, this.w, this.h);
+    if (i == null || !s || !s.ts.length) { this.tip.style.display = "none"; return; }
+    const X = Math.round(this.x(s.ts[i])) + 0.5;
+    g.strokeStyle = css("--text-secondary"); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(X, PAD.t); g.lineTo(X, this.h - PAD.b); g.stroke();
+    this.tip.replaceChildren();
+    const t = document.createElement("div");
+    t.className = "t"; t.textContent = fmtDateTime(s.ts[i]);
+    this.tip.appendChild(t);
+    for (const ser of this.cfg.series) {
+      const v = s[ser.key][i];
+      if (v != null) {
+        const Y = this.y(v);
+        g.fillStyle = css("--surface-1");
+        g.beginPath(); g.arc(X, Y, 5, 0, Math.PI * 2); g.fill();
+        g.fillStyle = css(ser.color);
+        g.beginPath(); g.arc(X, Y, 3.5, 0, Math.PI * 2); g.fill();
+      }
+      const row = document.createElement("div");
+      row.className = "row";
+      const key = document.createElement("span");
+      key.className = "key"; key.style.background = `var(${ser.color})`;
+      const b = document.createElement("b"); b.textContent = this.cfg.fmt(v);
+      const l = document.createElement("span"); l.className = "l"; l.textContent = ser.label;
+      row.append(key, b, l);
+      this.tip.appendChild(row);
+    }
+    this.tip.style.display = "block";
+    const tw = this.tip.offsetWidth;
+    const left = X + 12 + tw > this.w ? X - 12 - tw : X + 12;
+    this.tip.style.left = left + "px";
+    this.tip.style.top = PAD.t + "px";
+  }
+}
+
+function gapThreshold(ts) {
+  if (ts.length < 3) return Infinity;
+  const d = [];
+  for (let i = 1; i < ts.length; i++) d.push(ts[i] - ts[i - 1]);
+  d.sort((a, b) => a - b);
+  return Math.max(d[d.length >> 1] * 5, 180);
+}
+
+const chartsRoot = document.getElementById("charts");
+const charts = CHARTS.map(c => new Chart(c, chartsRoot));
+
+function drawCharts() {
+  for (const c of charts) c.draw(state.series);
+  drawHover();
+}
+
+function nearestIndex(ts, t) {
+  let lo = 0, hi = ts.length - 1;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (ts[m] < t) lo = m + 1; else hi = m; }
+  if (lo > 0 && Math.abs(ts[lo - 1] - t) < Math.abs(ts[lo] - t)) lo--;
+  return lo;
+}
+
+function onHover(chart, e) {
+  const s = state.series;
+  if (!s || !s.ts.length) return;
+  const r = chart.over.getBoundingClientRect();
+  const x = e.clientX - r.left;
+  const t = chart.t0 + (x - PAD.l) / (chart.w - PAD.l - PAD.r) * (chart.t1 - chart.t0);
+  setHover(s.ts[nearestIndex(s.ts, t)]);
+}
+function setHover(ts) { state.hoverTs = ts; drawHover(); }
+function drawHover() {
+  const s = state.series;
+  const i = (state.hoverTs == null || !s || !s.ts.length) ? null : nearestIndex(s.ts, state.hoverTs);
+  for (const c of charts) c.drawHover(s, i);
+}
+
+window.addEventListener("resize", drawCharts);
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawCharts);
+
+// ---------- data ----------
+async function getJSON(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  if (!r.ok) throw new Error(`${r.status} ${url}`);
+  return r.json();
+}
+
+let seriesReq = 0;
+async function selectProduct(id) {
+  if (!id) return;
+  state.selected = id;
+  for (const tr of rowsEl.children) tr.setAttribute("aria-selected", tr.dataset.product === id ? "true" : "false");
+  document.getElementById("product-name").textContent = prettyName(id);
+  document.getElementById("chart-sub").textContent = id;
+  const req = ++seriesReq;
+  const data = await getJSON(`/api/series?product=${encodeURIComponent(id)}`);
+  if (req !== seriesReq) return;  // a newer selection won
+  state.series = data.series;
+  state.hoverTs = null;
+  updateSub();
+  drawCharts();
+}
+
+function updateSub() {
+  const s = state.series;
+  const sub = document.getElementById("chart-sub");
+  if (!s || !s.ts.length) { sub.textContent = `${state.selected} · no data yet`; return; }
+  sub.textContent = `${state.selected} · ${s.ts.length.toLocaleString()} points since ${fmtDateTime(s.ts[0])} · margin after ${state.tax}% tax`;
+}
+
+async function appendNewPoints() {
+  const s = state.series;
+  if (!state.selected || !s) return;
+  const since = s.ts.length ? s.ts[s.ts.length - 1] : 0;
+  const id = state.selected;
+  const data = await getJSON(`/api/series?product=${encodeURIComponent(id)}&since=${since}`);
+  if (id !== state.selected || state.series !== s) return;
+  for (const k of Object.keys(s)) s[k].push(...data.series[k]);
+  updateSub();
+  drawCharts();
+}
+
+async function poll() {
+  try {
+    const data = await getJSON("/api/latest");
+    const status = document.getElementById("status");
+    if (data.ts == null) {
+      status.textContent = "No data yet. Start the collector: bazaar-tracker collect";
+    } else {
+      status.textContent = `Latest snapshot ${fmtTime(data.ts)} · checks every ${POLL_MS / 1000}s`;
+      if (data.ts !== state.latestTs) {
+        const first = state.latestTs == null;
+        state.latestTs = data.ts;
+        state.tax = data.tax_pct;
+        state.products = data.products;
+        renderList();
+        if (first) {
+          const top = sortedFiltered()[0];
+          if (top) await selectProduct(top.product);
+        } else {
+          await appendNewPoints();
+        }
+      }
+    }
+  } catch (err) {
+    document.getElementById("status").textContent = `Can't reach the server (${err.message}). Retrying…`;
+  }
+  setTimeout(poll, POLL_MS);
+}
+
+poll();
+</script>
+</body>
+</html>

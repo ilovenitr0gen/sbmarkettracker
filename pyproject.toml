@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bazaar-tracker"
+version = "0.1.0"
+description = "Collect and graph Hypixel SkyBlock Bazaar data"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+bazaar-tracker = "bazaar_tracker.__main__:main"
+
+[tool.setuptools]
+packages = ["bazaar_tracker"]
+
+[tool.setuptools.package-data]
+bazaar_tracker = ["web/*.html"]
