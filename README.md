@@ -1,4 +1,4 @@
-### This is all AI slop done as an experiment
+# This is all AI slop done as an experiment
 
 # Bazaar Tracker
 
