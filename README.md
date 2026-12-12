@@ -18,12 +18,17 @@ python -m bazaar_tracker collect --once
 # Prunes data older than 7 days every hour.
 python -m bazaar_tracker collect
 
-# in a second terminal: the live web page at http://127.0.0.1:8000/
+# auction house: one full scan + the sales that just ended, every ~60 s. Ctrl+C to stop.
+python -m bazaar_tracker ah-collect
+
+# in another terminal: the live web pages at http://127.0.0.1:8000/
+# (Bazaar at /, auction house at /ah, crafts & forge at /crafts)
 python -m bazaar_tracker serve
 ```
 
-All commands take `--db PATH` (default `bazaar.db` in the current folder).
-Run `collect` and `serve` against the same file.
+All commands take `--db PATH` (default `bazaar.db`) and `--ah-db PATH` (default
+`auctions.db`), both in the current folder. Run the collectors and `serve` against
+the same files.
 
 ## The web page
 
@@ -96,6 +101,92 @@ Run `collect` and `serve` against the same file.
   Busy items cycle about every 2R, so they rank mostly by margin %; thin items take
   longer per cycle and drop. Hover a cell for q, H and the margin % per flip.
 
+## Auction house (`ah-collect`, page `/ah`)
+
+Every time Hypixel refreshes its auction cache (about once a minute) the collector
+fetches `auctions_ended` (sales from the last ~60 s, so it has to be polled every
+minute) and then all ~46 pages of `auctions`. Pages are cached separately by Hypixel's
+CDN, so around a refresh some can come back one update behind; only those pages are
+fetched again until every page shows the same `lastUpdated`. A full scan is about
+60 MB of download (the item data is already compressed, so HTTP gzip barely helps):
+roughly 86 GB/day.
+
+**Which listings count as the same item.** Each item's NBT is decoded and turned into a key:
+
+* pets: type + rarity + level bucket (1, 2–99, 100, 101–199, 200), e.g. `PET;SCATHA;LEGENDARY;100`;
+* enchanted books holding one enchantment: `ENCHANTED_BOOK;ULTIMATE_WISE;5`;
+* everything else: the SkyBlock id plus stars and recombobulation, e.g. `HYPERION;S5;R`.
+  Reforges, enchantments, gems and so on are ignored.
+
+**The list** (Items tab) has, per key: lowest BIN, 2nd-lowest BIN, active listings, and
+over the last 24 hours: median sale price, new listings/h, sales/h, unsold removals/h,
+sell-through = sales ÷ (sales + unsold removals), and median time to sell (listing start
+to sale). Rates are per hour of *observed* time: stretches where the collector wasn't
+running are left out of both the counts and the hours.
+
+* A *new listing* is one first seen in a scan whose start time is at most 150 s before it
+  (so listings already up when the collector starts don't count as new).
+* An *unsold removal* is a listing that disappears without appearing in `auctions_ended`
+  (expired or cancelled). If it turns up in `auctions_ended` later it is switched to sold.
+  Listings that disappear across a collector gap are marked unknown and not counted.
+* Median time to sell only uses sales whose listing was seen in a scan, so items listed
+  and sold within the same minute are missing from it.
+
+**Graphs** for the selected key: lowest and 2nd-lowest BIN (step lines) with the hourly
+median sale price, active listings, and sales / new listings / unsold removals per hour.
+
+**Underpriced listings** tab: every active BIN listing with
+
+* value V = min(24h median sale price, lowest BIN among the *other* listings of the key);
+* profit = V after AH fees − price, where the fees are the BIN listing fee (1% below 10M,
+  2% below 100M, 2.5% from 100M) and the 1% collection tax above 1M (which never takes you
+  below 1M). Duration fees are ignored. Derpy's quadrupled tax is not modelled;
+* shown when profit ≥ *Min profit* coins, profit ÷ price ≥ *Min profit %* and the key
+  sells at least *Min sales/day*. Click the auction cell to copy `/viewauction <id>`.
+
+Only BIN listings are considered. Hypixel's cache is about a minute old, so mods will have
+taken most real bargains before they show up here.
+
+## Crafts & forge (page `/crafts`)
+
+Recipes come from the community [NotEnoughUpdates item repo](https://github.com/NotEnoughUpdates/NotEnoughUpdates-REPO)
+(the Hypixel API has none). `serve` downloads it on first use, keeps only what it needs
+in `neu-recipes.json` next to the database (`--cache-dir` to change), and refreshes it
+daily. *Crafts* are crafting-table recipes; *Forge* recipes are listed separately with
+their forge time.
+
+For a recipe making n of item o from q_j of each ingredient j:
+
+* profit/craft π = n × sell(o) − Σ q_j × cost(j);
+* crafts/day = min(sell volume of o per day ÷ n, min over bought items l of volume_l per day ÷ Q_l),
+  where Q_l is how much of l one craft finally uses; profit/day = π × crafts/day;
+* forge only: profit per forge hour = π ÷ forge time in hours (Quick Forge ignored).
+
+| | Instant | Patient |
+|---|---|---|
+| Bazaar ingredient | lowest sell offer (volume: insta-buys) | highest buy order (volume: insta-sells) |
+| Bazaar output | highest buy order × (1 − tax) (volume: insta-sells) | lowest sell offer × (1 − tax) (volume: insta-buys) |
+| AH ingredient | lowest BIN (volume: sales) | same |
+| AH output | V (as above) after AH fees (volume: sales) | same |
+
+An ingredient sold on both markets is bought where it's cheaper. A recipe is listed under
+the market its output sells on (Bazaar if it's a Bazaar product, else AH). Only recipes
+with π > 0 and every ingredient buyable are shown.
+
+**Multi-level** replaces each item's cost with the cheapest way to get it,
+c(i) = min(buy(i), min over crafting recipes r → i of Σ q_rj c(j) ÷ n_r), solved as a least
+fixed point by repeated relaxation (recipe cycles like block ↔ 9 items are fine because
+every cost is positive). The detail panel lists which ingredients get crafted.
+
+**Player filter.** Enter a username to only show that player's unlocked recipes (with a
+profile picker). This needs a Hypixel API key: set `HYPIXEL_API_KEY` or pass
+`--api-key-file FILE` to `serve`. Usernames are resolved with Mojang's API. Checked:
+collection tiers (co-op totals, and the tiers the game has recorded), slayer levels
+(from slayer XP) and Heart of the Mountain tier (from HotM XP). Other requirements
+(museum, boss collections, skills, …) can't be checked, so those recipes are shown with
+an *unverified* tag, as are collection requirements when the player's collections API
+setting is off. Recipes with no listed requirement count as unlocked.
+
 ## Polling
 
 Hypixel publishes a new Bazaar snapshot about every 20 seconds. A fixed 20 s timer
@@ -117,7 +208,7 @@ The first run creates `flake.lock`; commit it if you put this in git. The
 package source is limited to the code files, so a big `bazaar.db` in this
 folder is never copied into the Nix store.
 
-## What gets stored
+## What gets stored (Bazaar, `bazaar.db`)
 
 | table | what |
 |---|---|
@@ -135,12 +226,31 @@ translated on the way in:
 * `buy_price_avg` / `sell_price_avg` = Hypixel's `quick_status` weighted averages.
 * `buy_moving_week` / `sell_moving_week` = items insta-bought / insta-sold in the last 7 days.
 
+## What gets stored (auction house, `auctions.db`)
+
+Storage is diff-based, because almost every listing is unchanged from one scan to the next.
+
+| table | what |
+|---|---|
+| `keys` | item key lookup and display name |
+| `scans` | one row per stored scan (`gap` = 1 if the collector had been off) |
+| `listings` | one row per auction: inserted when first seen, updated once when it disappears (`closed`, `last_seen`, `outcome` sold / unsold / unknown). Unchanged listings cost nothing per scan. |
+| `sales` | every sale from `auctions_ended` |
+| `agg` | lowest BIN, 2nd-lowest BIN and listing counts per key, written only when one of them changes (a step function), plus a full row after a collector gap |
+| `agg_state` | the current value per key |
+
+`ah-collect` prunes data older than `--retain-days` (default 7) every hour; the
+aggregate value in force at the cut-off is kept. `ah-prune` does it by hand.
+
 ## Disk use
 
 The API updates about every 20 seconds and lists ~2,260 products. Each
 snapshot is about 170 KB in SQLite, so capturing every snapshot is about
 735 MB per day, or roughly 5 GB with the 7-day retention.
 Lower it with `--retain-days 2` (about 1.5 GB) or `--interval 60`.
+
+The auction house database grows by the new listings and sales (each ~100 bytes) and
+the aggregate rows that changed (about 5% of ~4,300 keys per scan in testing).
 
 ## Tests
 

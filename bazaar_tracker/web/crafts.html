@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crafts &amp; Forge</title>
+<style>
+
+  :root {
+    color-scheme: light;
+    --surface-0: #f5f5f4;
+    --surface-1: #ffffff;
+    --border: #e2e2e0;
+    --grid: #ececea;
+    --axis: #c9c9c6;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --row-hover: #f0f5fc;
+    --row-selected: #dcebfc;
+    --series-1: #257de0;
+    --series-2: #f47230;
+    --zero: #9a9a96;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface-0: #111111;
+      --surface-1: #191919;
+      --border: #2e2e2e;
+      --grid: #262626;
+      --axis: #444444;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --row-hover: #222a35;
+      --row-selected: #1d3555;
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --zero: #707070;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--surface-0); color: var(--text-primary);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 16px; padding: 12px 20px;
+    border-bottom: 1px solid var(--border); background: var(--surface-1);
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  #status { color: var(--text-secondary); }
+  main {
+    display: grid; grid-template-columns: minmax(660px, 55%) 1fr; gap: 16px;
+    padding: 16px 20px; height: calc(100vh - 47px);
+  }
+  @media (max-width: 1200px) {
+    main { grid-template-columns: 1fr; height: auto; }
+    #list-panel { height: 60vh; }
+  }
+  .panel {
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+    min-height: 0; display: flex; flex-direction: column;
+  }
+  #list-panel .controls { padding: 10px 12px; border-bottom: 1px solid var(--border); display: flex; gap: 10px; align-items: center; }
+  #search {
+    flex: 1; padding: 6px 10px; font: inherit; color: inherit; background: var(--surface-0);
+    border: 1px solid var(--border); border-radius: 6px;
+  }
+  #count { color: var(--text-secondary); white-space: nowrap; }
+  #list-panel .mode-row { padding-top: 0; }
+  #list-panel .controls:first-child { border-bottom: none; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .seg button {
+    font: inherit; color: var(--text-secondary); background: var(--surface-1); border: 0;
+    padding: 4px 12px; cursor: pointer;
+  }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button[aria-pressed="true"] { background: var(--row-selected); color: var(--text-primary); font-weight: 600; }
+  .mode-note { color: var(--text-secondary); }
+  #list-panel .index-row { padding: 8px 12px; gap: 16px; color: var(--text-secondary); }
+  .index-title { color: var(--text-primary); font-weight: 600; }
+  .index-row label { cursor: help; }
+  #list-panel .index-row { flex-wrap: wrap; }
+  .index-row input {
+    width: 64px; padding: 3px 6px; font: inherit; color: var(--text-primary); background: var(--surface-0);
+    border: 1px solid var(--border); border-radius: 6px; text-align: right; cursor: text;
+  }
+  .tag {
+    display: inline-block; font-size: 10px; line-height: 1; padding: 2px 4px; margin-left: 4px;
+    border-radius: 4px; border: 1px solid var(--axis); color: var(--text-secondary); font-weight: 500;
+    vertical-align: 1px; white-space: nowrap;
+  }
+  /* Same width for "now" and "24h avg", so flipping the switch never reflows the header. */
+  .tag.switch { border-color: var(--series-1); color: var(--text-primary); min-width: 5em; text-align: center; }
+  .table-wrap { overflow: auto; flex: 1; }
+  /* Fixed layout: column widths never depend on the values shown, so switching modes or
+     new snapshots can't make columns jump. Narrow windows scroll sideways instead. */
+  table { border-collapse: collapse; width: 100%; min-width: 1060px; table-layout: fixed;
+          font-size: 12px; font-variant-numeric: tabular-nums; }
+  th:first-child { width: 190px; }
+  td { overflow: hidden; text-overflow: ellipsis; }
+  th, td { padding: 5px 7px; text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  td:first-child { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+  thead th {
+    position: sticky; top: 0; background: var(--surface-1); color: var(--text-secondary);
+    font-weight: 500; border-bottom: 1px solid var(--border); cursor: pointer; user-select: none;
+    white-space: normal; vertical-align: bottom;
+  }
+  thead th:hover { color: var(--text-primary); }
+  thead th[aria-sort="ascending"]::after { content: " ▲"; font-size: 9px; }
+  thead th[aria-sort="descending"]::after { content: " ▼"; font-size: 9px; }
+  tbody tr { cursor: pointer; border-bottom: 1px solid var(--grid); }
+  tbody tr:hover { background: var(--row-hover); }
+  tbody tr[aria-selected="true"] { background: var(--row-selected); }
+  tbody tr:focus { outline: 2px solid var(--series-1); outline-offset: -2px; }
+  td.na { color: var(--text-secondary); }
+  #chart-panel { overflow: auto; padding: 12px 16px; }
+  #chart-panel h2 { font-size: 15px; margin: 0 0 2px; font-weight: 600; }
+  #chart-sub { color: var(--text-secondary); margin-bottom: 8px; }
+  .chart { position: relative; margin-bottom: 14px; }
+  .chart-head { display: flex; gap: 14px; align-items: baseline; margin-bottom: 2px; }
+  .chart-title { font-weight: 600; }
+  .legend { display: flex; gap: 12px; color: var(--text-secondary); }
+  .key { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 5px; border-radius: 1px; }
+  .canvas-box { position: relative; height: 170px; }
+  .canvas-box canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .tooltip {
+    position: absolute; pointer-events: none; display: none; z-index: 2;
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 8px; box-shadow: 0 2px 8px rgba(0,0,0,.12); font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .tooltip .t { color: var(--text-secondary); margin-bottom: 2px; }
+  .tooltip .row { display: flex; align-items: center; gap: 6px; }
+  .tooltip .row b { font-weight: 600; }
+  .tooltip .row span.l { color: var(--text-secondary); }
+  .empty { color: var(--text-secondary); padding: 40px 0; text-align: center; }
+  :root { --series-3: #00b894; }
+  @media (prefers-color-scheme: dark) { :root { --series-3: #00a888; } }
+  nav.pages { display: flex; gap: 4px; margin-left: 8px; }
+  nav.pages a { color: var(--text-secondary); text-decoration: none; padding: 2px 8px; border-radius: 6px; }
+  nav.pages a:hover { color: var(--text-primary); background: var(--row-hover); }
+  nav.pages a[aria-current="page"] { color: var(--text-primary); background: var(--row-selected); font-weight: 600; }
+  .controls label { color: var(--text-secondary); white-space: nowrap; }
+  .controls input[type=number], .controls input[type=text], .controls select {
+    padding: 3px 6px; font: inherit; color: var(--text-primary); background: var(--surface-0);
+    border: 1px solid var(--border); border-radius: 6px;
+  }
+  .controls input[type=number] { width: 90px; text-align: right; }
+  .controls button.act {
+    font: inherit; padding: 3px 12px; border: 1px solid var(--border); border-radius: 6px;
+    background: var(--surface-1); color: var(--text-primary); cursor: pointer;
+  }
+  .note { color: var(--text-secondary); padding: 6px 12px; }
+  .note.warn { color: var(--text-primary); }
+  td.cmd { font-family: ui-monospace, monospace; font-size: 11px; cursor: copy; }
+  .detail table { min-width: 0; table-layout: auto; margin-bottom: 12px; }
+  .detail th { cursor: default; position: static; }
+  .detail h3 { font-size: 13px; margin: 14px 0 6px; font-weight: 600; }
+  .detail p { margin: 4px 0; color: var(--text-secondary); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Crafts &amp; forge</h1>
+  <nav class="pages"><a href="/">Bazaar</a><a href="/ah">Auction house</a><a href="/crafts" aria-current="page">Crafts &amp; forge</a></nav>
+  <span id="status">Loading…</span>
+</header>
+<main>
+  <section class="panel" id="list-panel" aria-label="Recipes">
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Recipe type">
+        <button type="button" data-kind="craft" aria-pressed="true">Crafts</button>
+        <button type="button" data-kind="forge" aria-pressed="false">Forge</button>
+      </div>
+      <div class="seg" role="group" aria-label="Pricing">
+        <button type="button" data-mode="instant" aria-pressed="true" title="Insta-buy ingredients, insta-sell the result">Instant</button>
+        <button type="button" data-mode="patient" aria-pressed="false" title="Buy orders for ingredients, a sell offer for the result">Patient</button>
+      </div>
+      <label title="Craft an ingredient yourself (from unlocked recipes) whenever that is cheaper than buying it, recursively"><input type="checkbox" id="multi"> Multi-level</label>
+      <div class="seg" role="group" aria-label="Market">
+        <button type="button" data-market="" aria-pressed="true">All</button>
+        <button type="button" data-market="bazaar" aria-pressed="false">Bazaar</button>
+        <button type="button" data-market="ah" aria-pressed="false">AH</button>
+      </div>
+    </div>
+    <div class="controls">
+      <label>Player <input id="user" type="text" placeholder="username (optional)" size="16" maxlength="16"></label>
+      <select id="profile" hidden aria-label="Profile"></select>
+      <button class="act" id="apply" type="button">Apply</button>
+      <input id="search" type="search" placeholder="Filter recipes…" aria-label="Filter recipes">
+      <span id="count"></span>
+    </div>
+    <div class="note" id="note"></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr id="head-row"></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel detail" id="chart-panel" aria-label="Recipe details">
+    <h2 id="product-name">Select a recipe</h2>
+    <div id="chart-sub"></div>
+    <div id="detail"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const POLL_MS = 60000;
+const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 2 });
+const plain1 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+function fmtNum(v) { return v == null || !isFinite(v) ? "–" : (Math.abs(v) >= 1e5 ? compact.format(v) : plain1.format(v)); }
+function fmtPct(v) { return v == null || !isFinite(v) ? "–" : (Math.abs(v) >= 1e4 ? compact.format(v) : v.toFixed(1)) + "%"; }
+function fmtQty(v) { return v == null ? "–" : (Number.isInteger(v) ? String(v) : v.toFixed(3).replace(/\.?0+$/, "")); }
+function fmtDur(sec) {
+  if (sec == null) return "–";
+  const S = Math.round(sec);
+  if (S < 60) return S + "s";
+  if (S < 3600) return Math.round(S / 60) + "m";
+  if (S < 86400) { const h = Math.floor(S / 3600), m = Math.round((S % 3600) / 60); return m ? `${h}h ${m}m` : `${h}h`; }
+  return (S / 86400).toFixed(1) + "d";
+}
+function fmtDateTime(ts) { return ts == null ? "–" : new Date(ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); }
+const MARKET = { bazaar: "Bazaar", ah: "AH", crafted: "crafted", coins: "coins" };
+
+const BASE_COLS = [
+  { key: "name", label: "Item", text: true },
+  { key: "market", label: "Sold on", text: true, fmt: v => MARKET[v] || v },
+  { key: "count", label: "Makes", fmt: fmtQty },
+  { key: "cost", label: "Ingredient cost", fmt: fmtNum },
+  { key: "revenue", label: "Sells for", fmt: fmtNum, title: "After Bazaar tax / AH fees" },
+  { key: "profit", label: "Profit/craft", fmt: fmtNum },
+  { key: "profit_pct", label: "Profit %", fmt: fmtPct },
+  { key: "crafts_day", label: "Crafts/day", fmt: fmtNum, title: "min(output volume/day ÷ makes, each bought item's volume/day ÷ amount used)" },
+  { key: "profit_day", label: "Profit/day", fmt: fmtNum, title: "Profit/craft × crafts/day" },
+];
+const FORGE_COLS = [
+  { key: "duration", label: "Forge time", fmt: fmtDur },
+  { key: "profit_h", label: "Profit/forge hour", fmt: fmtNum, title: "Profit/craft ÷ forge time in hours (Quick Forge ignored)" },
+];
+
+const state = { kind: "craft", mode: "instant", multi: false, market: "", user: "", profile: "",
+  rows: [], filter: "", sort: { craft: ["profit_day", -1], forge: ["profit_h", -1] }, selected: null, data: null };
+const $ = id => document.getElementById(id);
+function cols() { return state.kind === "forge" ? BASE_COLS.concat(FORGE_COLS) : BASE_COLS; }
+
+function renderHead() {
+  const hr = $("head-row"); hr.replaceChildren();
+  const [sk, sd] = state.sort[state.kind];
+  for (const c of cols()) {
+    const th = document.createElement("th"); th.textContent = c.label; th.title = c.title || "";
+    if (c.key === sk) th.setAttribute("aria-sort", sd > 0 ? "ascending" : "descending");
+    th.tabIndex = 0;
+    const go = () => { const s = state.sort[state.kind]; state.sort[state.kind] = s[0] === c.key ? [c.key, -s[1]] : [c.key, c.text ? 1 : -1]; renderHead(); renderList(); };
+    th.addEventListener("click", go);
+    th.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+    hr.appendChild(th);
+  }
+}
+function rowId(r) { return r.output + "|" + r.ingredients.map(i => i.id + ":" + i.qty).join(","); }
+function shown() {
+  const f = state.filter.toLowerCase();
+  let rows = state.rows;
+  if (state.market) rows = rows.filter(r => r.market === state.market);
+  if (f) rows = rows.filter(r => r.name.toLowerCase().includes(f) || r.output.toLowerCase().includes(f));
+  const [k, d] = state.sort[state.kind];
+  return rows.slice().sort((a, b) => {
+    const x = a[k], y = b[k];
+    if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1;
+    return (typeof x === "string" ? x.localeCompare(y) : x - y) * d;
+  });
+}
+function renderList() {
+  const rows = shown();
+  $("count").textContent = `${rows.length} profitable`;
+  const frag = document.createDocumentFragment();
+  for (const r of rows) {
+    const tr = document.createElement("tr"); tr.tabIndex = 0;
+    tr.setAttribute("aria-selected", rowId(r) === state.selected ? "true" : "false");
+    for (const c of cols()) {
+      const td = document.createElement("td");
+      const v = r[c.key];
+      td.textContent = c.fmt ? c.fmt(v) : v;
+      if (v == null) td.className = "na";
+      if (c.key === "name") {
+        td.title = r.output;
+        if (r.status === "unverified") {
+          const t = document.createElement("span"); t.className = "tag"; t.textContent = "unverified";
+          t.title = "Requirement this page can't check: " + r.why.join("; ");
+          td.appendChild(t);
+        }
+      }
+      tr.appendChild(td);
+    }
+    const pick = () => { state.selected = rowId(r); renderList(); renderDetail(r); };
+    tr.addEventListener("click", pick);
+    tr.addEventListener("keydown", e => { if (e.key === "Enter") pick(); });
+    frag.appendChild(tr);
+  }
+  $("rows").replaceChildren(frag);
+  const sel = state.rows.find(r => rowId(r) === state.selected);
+  if (sel) renderDetail(sel);
+}
+function table(headers, rows) {
+  const t = document.createElement("table");
+  const h = t.createTHead().insertRow();
+  for (const x of headers) { const th = document.createElement("th"); th.textContent = x; h.appendChild(th); }
+  const b = t.createTBody();
+  for (const r of rows) { const tr = b.insertRow(); for (const x of r) tr.insertCell().textContent = x; }
+  return t;
+}
+function renderDetail(r) {
+  $("product-name").textContent = r.name;
+  $("chart-sub").textContent = `${r.output} · makes ${fmtQty(r.count)} · sold on ${MARKET[r.market]}`;
+  const d = $("detail"); d.replaceChildren();
+  const h = document.createElement("h3"); h.textContent = "Ingredients"; d.appendChild(h);
+  d.appendChild(table(["Item", "Amount", "Unit cost", "From", "Subtotal"],
+    r.ingredients.map(i => [i.name, fmtQty(i.qty), fmtNum(i.unit), MARKET[i.market] || i.market || "–", fmtNum(i.qty * i.unit)])));
+  if (r.crafted.length) {
+    const h2 = document.createElement("h3"); h2.textContent = "Crafted along the way (multi-level)"; d.appendChild(h2);
+    d.appendChild(table(["Item", "Amount per craft"], r.crafted.map(c => [c.name, fmtQty(c.qty)])));
+  }
+  const p = document.createElement("p");
+  p.textContent = `Profit/craft ${fmtNum(r.profit)} = sells for ${fmtNum(r.revenue)} − ingredients ${fmtNum(r.cost)}.`;
+  d.appendChild(p);
+  if (r.why.length) { const w = document.createElement("p"); w.textContent = "Requirements not checked: " + r.why.join("; "); d.appendChild(w); }
+}
+
+async function load() {
+  const q = new URLSearchParams({ kind: state.kind, mode: state.mode, multi: state.multi ? "1" : "0" });
+  if (state.user) { q.set("user", state.user); if (state.profile) q.set("profile", state.profile); }
+  $("status").textContent = "Loading…";
+  let d;
+  try {
+    const r = await fetch("/api/crafts?" + q, { cache: "no-store" });
+    d = await r.json();
+  } catch (e) { $("status").textContent = "Can't reach the server: " + e.message; return; }
+  const note = [];
+  if (d.error) { note.push(d.error); d.rows = []; }
+  state.rows = d.rows; state.data = d;
+  $("status").textContent = `Bazaar ${fmtDateTime(d.bazaar_ts)} · AH ${fmtDateTime(d.ah_ts)} · recipes ${fmtDateTime(d.recipes_at)}`;
+  const sel = $("profile");
+  if (d.player) {
+    sel.replaceChildren(...d.player.profiles.map(p => { const o = document.createElement("option"); o.value = p.id; o.textContent = p.name + (p.selected ? " (selected)" : ""); return o; }));
+    sel.value = d.player.profile; sel.hidden = false;
+    state.profile = d.player.profile;
+    const sl = Object.entries(d.player.slayer || {}).map(([k, v]) => `${k} ${v}`).join(", ");
+    note.push(`Showing ${d.player.name}'s unlocked recipes. HotM ${d.player.hotm ?? "unknown"}${sl ? " · slayer: " + sl : ""}.`);
+    if (!d.player.collections_api) note.push("Their collections API setting is off, so collection requirements are marked unverified.");
+  } else if (!d.error) { sel.hidden = true; }
+  if (d.ah_ts == null) note.push("No auction house data yet (run ah-collect): AH-only items are left out.");
+  $("note").textContent = note.join(" ");
+  renderList();
+}
+
+function seg(attr, key) {
+  for (const b of document.querySelectorAll(`[data-${attr}]`)) b.addEventListener("click", () => {
+    state[key] = b.dataset[attr];
+    for (const o of document.querySelectorAll(`[data-${attr}]`)) o.setAttribute("aria-pressed", o === b ? "true" : "false");
+    if (key === "market") renderList(); else { renderHead(); load(); }
+  });
+}
+seg("kind", "kind"); seg("mode", "mode"); seg("market", "market");
+$("multi").addEventListener("change", e => { state.multi = e.target.checked; load(); });
+$("apply").addEventListener("click", () => { const u = $("user").value.trim(); if (u !== state.user) state.profile = ""; state.user = u; load(); });
+$("user").addEventListener("keydown", e => { if (e.key === "Enter") $("apply").click(); });
+$("profile").addEventListener("change", e => { state.profile = e.target.value; load(); });
+$("search").addEventListener("input", e => { state.filter = e.target.value; renderList(); });
+renderHead();
+load();
+setInterval(load, POLL_MS);
+</script>
+</body>
+</html>

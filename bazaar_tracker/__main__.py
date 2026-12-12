@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import logging
 
-from . import collector, db, server, timeseries
+import os
+
+from . import ahcollector, ahdb, collector, db, server, timeseries
 
 
 def cmd_collect(conn, a):
@@ -21,12 +23,37 @@ def cmd_prune(conn, a):
 
 def cmd_serve(conn, a):
     conn.close()
-    server.serve(a.db, host=a.host, port=a.port, tax_pct=a.tax)
+    key = os.environ.get("HYPIXEL_API_KEY", "").strip()
+    if a.api_key_file:
+        with open(a.api_key_file) as f:
+            key = f.read().strip()
+    server.serve(a.db, host=a.host, port=a.port, tax_pct=a.tax, ah_db=a.ah_db,
+                 cache_dir=a.cache_dir or os.path.dirname(os.path.abspath(a.db)), api_key=key)
+
+
+def cmd_ah_collect(a):
+    conn = ahdb.connect(a.ah_db)
+    try:
+        if a.once:
+            ahcollector.Collector(conn).once()
+        else:
+            ahcollector.run(conn, retain_days=a.retain_days)
+    finally:
+        conn.close()
+
+
+def cmd_ah_prune(a):
+    conn = ahdb.connect(a.ah_db)
+    try:
+        print(f"deleted {ahdb.prune(conn, a.retain_days)} rows")
+    finally:
+        conn.close()
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="bazaar_tracker", description=__doc__)
     p.add_argument("--db", default="bazaar.db", help="SQLite file (default: bazaar.db)")
+    p.add_argument("--ah-db", default="auctions.db", help="auction house SQLite file (default: auctions.db)")
     p.add_argument("-v", "--verbose", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -45,13 +72,28 @@ def main(argv=None):
     s.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1)")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--tax", type=float, default=timeseries.DEFAULT_TAX_PCT, help="Bazaar sell tax %% (default 1.25)")
+    s.add_argument("--api-key-file", help="file holding a Hypixel API key, for the username filter "
+                   "(default: the HYPIXEL_API_KEY environment variable)")
+    s.add_argument("--cache-dir", help="where to cache recipe data (default: the --db file's folder)")
     s.set_defaults(fn=cmd_serve)
+
+    s = sub.add_parser("ah-collect", help="poll the auction house API and store every scan and sale")
+    s.add_argument("--retain-days", type=float, default=7, help="days of data to keep (default 7)")
+    s.add_argument("--once", action="store_true", help="take one scan and exit")
+    s.set_defaults(afn=cmd_ah_collect)
+
+    s = sub.add_parser("ah-prune", help="delete auction house data older than --retain-days")
+    s.add_argument("--retain-days", type=float, default=7)
+    s.set_defaults(afn=cmd_ah_prune)
 
     a = p.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if a.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
     )
+    if hasattr(a, "afn"):
+        a.afn(a)
+        return
     conn = db.connect(a.db)
     try:
         a.fn(conn, a)

@@ -135,11 +135,16 @@
   .tooltip .row b { font-weight: 600; }
   .tooltip .row span.l { color: var(--text-secondary); }
   .empty { color: var(--text-secondary); padding: 40px 0; text-align: center; }
+  nav.pages { display: flex; gap: 4px; margin-left: 8px; }
+  nav.pages a { color: var(--text-secondary); text-decoration: none; padding: 2px 8px; border-radius: 6px; }
+  nav.pages a:hover { color: var(--text-primary); background: var(--row-hover); }
+  nav.pages a[aria-current="page"] { color: var(--text-primary); background: var(--row-selected); font-weight: 600; }
 </style>
 </head>
 <body>
 <header>
   <h1>Bazaar Tracker</h1>
+  <nav class="pages"><a href="/" aria-current="page">Bazaar</a><a href="/ah">Auction house</a><a href="/crafts">Crafts &amp; forge</a></nav>
   <span id="status">Loading…</span>
 </header>
 <main>
