@@ -137,7 +137,9 @@ median sale price, active listings, and sales / new listings / unsold removals p
 
 **Underpriced listings** tab: every active BIN listing with
 
-* value V = min(24h median sale price, lowest BIN among the *other* listings of the key);
+* value V = min(24h median sale price, lowest BIN among the *other* listings of the key).
+  A key with no sales in the last 24 hours has no value, so a lone overpriced listing can't
+  set it (this also applies to AH outputs on the crafts page);
 * profit = V after AH fees − price, where the fees are the BIN listing fee (1% below 10M,
   2% below 100M, 2.5% from 100M) and the 1% collection tax above 1M (which never takes you
   below 1M). Duration fees are ignored. Derpy's quadrupled tax is not modelled;
@@ -171,7 +173,8 @@ For a recipe making n of item o from q_j of each ingredient j:
 
 An ingredient sold on both markets is bought where it's cheaper. A recipe is listed under
 the market its output sells on (Bazaar if it's a Bazaar product, else AH). Only recipes
-with π > 0 and every ingredient buyable are shown.
+with π > 0 and every ingredient buyable are shown, and of those only recipes with at
+least *Min crafts/day* crafts per day (default 0.1, which hides the ones that can't sell).
 
 **Multi-level** replaces each item's cost with the cheapest way to get it,
 c(i) = min(buy(i), min over crafting recipes r → i of Σ q_rj c(j) ÷ n_r), solved as a least

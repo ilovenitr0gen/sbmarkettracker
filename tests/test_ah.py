@@ -154,6 +154,13 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(s["steps"]["lowest_bin"][-1], 600)
 
 
+class ValueTest(unittest.TestCase):
+    def test_value_needs_a_sale(self):
+        self.assertEqual(ahstats.value(14_550_000, None), (None, None))
+        self.assertEqual(ahstats.value(900, 1000), (900, "bin"))
+        self.assertEqual(ahstats.value(None, 1000), (1000, "median"))
+
+
 class FeeTest(unittest.TestCase):
     def test_fees(self):
         self.assertAlmostEqual(ahstats.net_after_fees(500_000), 495_000)

@@ -97,7 +97,11 @@ def window_stats(conn: sqlite3.Connection, now: int, window: int = WINDOW) -> tu
 
 
 def value(lowest_other_bin: float | None, median_sale: float | None) -> tuple[float | None, str | None]:
-    """Reference value V = min(24h median sale, lowest BIN of the other listings)."""
+    """Reference value V = min(24h median sale, lowest BIN of the other listings).
+    Undefined (None) when the key has no sales in the window, so a lone overpriced
+    listing can't set the value."""
+    if median_sale is None:
+        return None, None
     cands = [(v, s) for v, s in ((median_sale, "median"), (lowest_other_bin, "bin")) if v is not None]
     if not cands:
         return None, None

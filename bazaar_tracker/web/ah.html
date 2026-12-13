@@ -278,6 +278,22 @@ function renderHead() {
   }
 }
 
+// navigator.clipboard only exists on secure origins (https, localhost, 127.0.0.1). When the
+// page is opened by LAN address or hostname it is missing, so fall back to execCommand.
+async function copyText(text) {
+  if (window.isSecureContext && navigator.clipboard) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall through */ }
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.setAttribute("readonly", "");
+  ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+  ta.remove();
+  return ok;
+}
+
 function rowsShown() {
   const f = state.filter.toLowerCase();
   let rows = state.tab === "items" ? state.items : state.under;
@@ -310,7 +326,12 @@ function renderList() {
       if (col.cmd) {
         td.className = "cmd"; td.textContent = "/viewauction " + v;
         td.title = "Click to copy";
-        td.addEventListener("click", e => { e.stopPropagation(); navigator.clipboard?.writeText("/viewauction " + v); td.textContent = "copied"; setTimeout(() => td.textContent = "/viewauction " + v, 900); });
+        td.addEventListener("click", async e => {
+          e.stopPropagation();
+          const ok = await copyText("/viewauction " + v);
+          td.textContent = ok ? "copied" : "copy failed: select the text";
+          setTimeout(() => td.textContent = "/viewauction " + v, ok ? 900 : 2500);
+        });
       } else {
         td.textContent = col.text ? v : col.fmt(v);
         if (v == null) td.className = "na";
