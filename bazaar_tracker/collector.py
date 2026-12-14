@@ -22,8 +22,16 @@ RETRY_SECONDS = 2.0    # retry delay when the update hasn't appeared yet
 SLOW_RETRY_SECONDS = 10.0
 
 
-def collect_once(conn: sqlite3.Connection, url: str = api.BAZAAR_URL) -> tuple[bool, api.Snapshot]:
-    snap = api.fetch(url)
+def collect_once(
+    conn: sqlite3.Connection, url: str = api.BAZAAR_URL, if_modified_since: str | None = None
+) -> tuple[bool, api.Snapshot | None, str | None]:
+    """Fetch and store one snapshot. Pass the previous response's Last-Modified so an
+    unchanged snapshot costs a 304 instead of a download.
+    Returns (stored?, snapshot or None if unchanged, Last-Modified)."""
+    snap, lm = api.fetch(url, if_modified_since=if_modified_since)
+    if snap is None:
+        log.debug("no new snapshot (304)")
+        return False, None, lm
     stored = db.store_snapshot(conn, snap)
     log.log(
         logging.INFO if stored else logging.DEBUG,
@@ -32,7 +40,7 @@ def collect_once(conn: sqlite3.Connection, url: str = api.BAZAAR_URL) -> tuple[b
         time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(snap.last_updated_ms / 1000)),
         len(snap.quotes),
     )
-    return stored, snap
+    return stored, snap, lm
 
 
 def next_wait(snap: api.Snapshot, interval: float, now: float) -> float:
@@ -45,7 +53,7 @@ def next_wait(snap: api.Snapshot, interval: float, now: float) -> float:
 def run(
     conn: sqlite3.Connection,
     interval: float = UPDATE_SECONDS,
-    retain_days: float = 7.0,
+    retain_days: float | None = None,
     maintenance_every: float = 3600.0,
     url: str = api.BAZAAR_URL,
 ) -> None:
@@ -62,9 +70,10 @@ def run(
 
     last_maint = float("-inf")
     misses = 0
+    last_modified = None
     while not stop:
         try:
-            stored, snap = collect_once(conn, url)
+            stored, snap, last_modified = collect_once(conn, url, last_modified)
             if stored:
                 misses = 0
                 wait = next_wait(snap, interval, time.time())
@@ -74,7 +83,7 @@ def run(
         except api.BazaarAPIError as e:
             log.warning("fetch failed: %s", e)
             wait = SLOW_RETRY_SECONDS
-        if time.monotonic() - last_maint >= maintenance_every:
+        if retain_days is not None and time.monotonic() - last_maint >= maintenance_every:
             d = db.prune(conn, retain_days)
             if d:
                 log.info("pruned %d old rows", d)

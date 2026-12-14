@@ -7,7 +7,7 @@ import logging
 
 import os
 
-from . import ahcollector, ahdb, collector, db, server, timeseries
+from . import ahcollector, ahdb, auth, collector, db, server, timeseries
 
 
 def cmd_collect(conn, a):
@@ -27,8 +27,15 @@ def cmd_serve(conn, a):
     if a.api_key_file:
         with open(a.api_key_file) as f:
             key = f.read().strip()
+    password = os.environ.get("BAZAAR_TRACKER_PASSWORD") or auth.DEFAULT_PASSWORD
+    if a.password_file:
+        with open(a.password_file) as f:
+            password = f.read().strip("\r\n")
+    if not password:
+        raise SystemExit("the password is empty")
     server.serve(a.db, host=a.host, port=a.port, tax_pct=a.tax, ah_db=a.ah_db,
-                 cache_dir=a.cache_dir or os.path.dirname(os.path.abspath(a.db)), api_key=key)
+                 cache_dir=a.cache_dir or os.path.dirname(os.path.abspath(a.db)), api_key=key,
+                 password=password)
 
 
 def cmd_ah_collect(a):
@@ -60,12 +67,13 @@ def main(argv=None):
     s = sub.add_parser("collect", help="poll the Bazaar API and store snapshots")
     s.add_argument("--interval", type=float, default=collector.UPDATE_SECONDS,
                    help="seconds between snapshots to capture (default 20 = every Hypixel update)")
-    s.add_argument("--retain-days", type=float, default=7, help="days of data to keep (default 7)")
+    s.add_argument("--retain-days", type=float, default=None,
+                   help="delete data older than this many days, hourly (default: keep everything)")
     s.add_argument("--once", action="store_true", help="take one snapshot and exit")
     s.set_defaults(fn=cmd_collect)
 
     s = sub.add_parser("prune", help="delete data older than --retain-days")
-    s.add_argument("--retain-days", type=float, default=7)
+    s.add_argument("--retain-days", type=float, required=True)
     s.set_defaults(fn=cmd_prune)
 
     s = sub.add_parser("serve", help="run the local web page with live graphs")
@@ -74,16 +82,19 @@ def main(argv=None):
     s.add_argument("--tax", type=float, default=timeseries.DEFAULT_TAX_PCT, help="Bazaar sell tax %% (default 1.25)")
     s.add_argument("--api-key-file", help="file holding a Hypixel API key, for the username filter "
                    "(default: the HYPIXEL_API_KEY environment variable)")
+    s.add_argument("--password-file", help="file holding the web page password (default: the "
+                   "BAZAAR_TRACKER_PASSWORD environment variable, else \"greg\")")
     s.add_argument("--cache-dir", help="where to cache recipe data (default: the --db file's folder)")
     s.set_defaults(fn=cmd_serve)
 
     s = sub.add_parser("ah-collect", help="poll the auction house API and store every scan and sale")
-    s.add_argument("--retain-days", type=float, default=7, help="days of data to keep (default 7)")
+    s.add_argument("--retain-days", type=float, default=None,
+                   help="delete data older than this many days, hourly (default: keep everything)")
     s.add_argument("--once", action="store_true", help="take one scan and exit")
     s.set_defaults(afn=cmd_ah_collect)
 
     s = sub.add_parser("ah-prune", help="delete auction house data older than --retain-days")
-    s.add_argument("--retain-days", type=float, default=7)
+    s.add_argument("--retain-days", type=float, required=True)
     s.set_defaults(afn=cmd_ah_prune)
 
     a = p.parse_args(argv)

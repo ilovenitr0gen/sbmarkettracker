@@ -18,7 +18,7 @@ import sqlite3
 
 WINDOW = 24 * 3600
 # Adding and subtracting large squared sums slowly accumulates rounding error, so
-# the running sums are rebuilt from scratch this often (a few seconds of work).
+# the running sums are rebuilt from scratch this often (from the per-hour sums: cheap).
 REBUILD_EVERY = 6 * 3600
 
 # column -> SQL expression summed over quotes rows (alias q).
@@ -84,21 +84,55 @@ def migrate(conn: sqlite3.Connection) -> None:
         raise
 
 
-def _apply(conn: sqlite3.Connection, lo: int, hi: int, sign: int, per_product: bool = False) -> None:
-    """Add (sign=1) or subtract (sign=-1) quotes with lo < ts <= hi."""
+def _apply(conn: sqlite3.Connection, lo: int, hi: int, sign: int, source: str = "quotes_hot") -> None:
+    """Add (sign=1) or subtract (sign=-1) rows of ``source`` with lo < ts <= hi."""
+    if hi <= lo:
+        return
     cols = ", ".join(SUMS)
     exprs = ", ".join(f"{sign} * {e}" for e in SUMS.values())
     updates = ", ".join(f"{c} = {c} + excluded.{c}" for c in SUMS)
-    if per_product:
-        # Large ranges: walk each product's primary-key range (much faster than the ts index).
-        src = "FROM products p CROSS JOIN quotes q ON q.product = p.id AND q.ts > ? AND q.ts <= ? GROUP BY p.id"
-    else:
-        src = "FROM quotes q WHERE q.ts > ? AND q.ts <= ? GROUP BY q.product"
     conn.execute(
-        f"INSERT INTO avg_state (product, {cols}) SELECT q.product, {exprs} {src} "
+        f"INSERT INTO avg_state (product, {cols}) SELECT q.product, {exprs} "
+        f"FROM {source} q WHERE q.ts > ? AND q.ts <= ? GROUP BY q.product "
         f"ON CONFLICT(product) DO UPDATE SET {updates}",
         (lo, hi),
     )
+
+
+def _apply_any(conn: sqlite3.Connection, lo: int, hi: int, sign: int) -> None:
+    """Like _apply, wherever the rows are: still in quotes_hot or already packed."""
+    from . import packed
+
+    if hi <= lo:
+        return
+    packed.cache_hours(conn, lo, hi)
+    _apply(conn, lo, hi, sign, "qcache")
+    _apply(conn, lo, hi, sign, "quotes_hot")
+
+
+def rebuild(conn: sqlite3.Connection, latest: int) -> None:
+    """Recompute the window (latest - WINDOW, latest] from scratch: whole packed hours from
+    their stored sums, the partial hours at both ends (and anything not packed yet) from rows."""
+    from .packed import HOUR, hour_of
+
+    lo, hi = latest - WINDOW, latest
+    conn.execute("DELETE FROM avg_state")
+    first = hour_of(lo) + HOUR          # first hour starting after lo
+    last = hour_of(hi - HOUR + 1)        # last hour ending at or before hi
+    if first > last:
+        _apply_any(conn, lo, hi, 1)
+        return
+    cols = ", ".join(SUMS)
+    updates = ", ".join(f"{c} = {c} + excluded.{c}" for c in SUMS)
+    conn.execute(
+        f"INSERT INTO avg_state (product, {cols}) SELECT product, {', '.join(f'SUM({c})' for c in SUMS)} "
+        f"FROM hour_stats WHERE hour >= ? AND hour <= ? GROUP BY product "
+        f"ON CONFLICT(product) DO UPDATE SET {updates}",
+        (first, last),
+    )
+    _apply(conn, first - 1, last + HOUR - 1, 1, "quotes_hot")  # whole hours not packed yet
+    _apply_any(conn, lo, first - 1, 1)                          # partial oldest hour
+    _apply_any(conn, last + HOUR - 1, hi, 1)                    # partial newest hour
 
 
 def catch_up(conn: sqlite3.Connection) -> None:
@@ -111,13 +145,12 @@ def catch_up(conn: sqlite3.Connection) -> None:
     if last is not None and latest <= last:
         return
     if last is None or latest - last >= WINDOW or latest - meta.get("built_ts", 0) >= REBUILD_EVERY:
-        # First run, a day-long gap, or time for a fresh rebuild.
-        conn.execute("DELETE FROM avg_state")
-        _apply(conn, latest - WINDOW, latest, 1, per_product=True)
+        # First run, a day-long gap, or time for a fresh rebuild (resets float drift).
+        rebuild(conn, latest)
         conn.execute("INSERT OR REPLACE INTO avg_meta VALUES ('built_ts', ?)", (latest,))
     else:
-        _apply(conn, last, latest, 1)                      # new snapshots
-        _apply(conn, last - WINDOW, latest - WINDOW, -1)   # snapshots that left the window
+        _apply(conn, last, latest, 1)                          # new snapshots (always in quotes_hot)
+        _apply_any(conn, last - WINDOW, latest - WINDOW, -1)   # snapshots that left the window
     conn.execute("INSERT OR REPLACE INTO avg_meta VALUES ('last_ts', ?)", (latest,))
 
 

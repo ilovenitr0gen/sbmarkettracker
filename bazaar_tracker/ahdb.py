@@ -14,11 +14,14 @@ Storage is diff-based, because almost every listing is unchanged from one scan t
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
 from pathlib import Path
 
 from .ahapi import Sale, Scan
+
+log = logging.getLogger("bazaar_tracker")
 
 GAP_SECONDS = 150  # scans further apart than this mean the collector wasn't running
 
@@ -26,6 +29,8 @@ SOLD, UNSOLD, UNKNOWN = 1, 0, 2
 
 SCHEMA = """
 PRAGMA journal_mode = WAL;
+-- In WAL mode NORMAL never corrupts the database; a power cut can lose the last commit.
+PRAGMA synchronous = NORMAL;
 
 CREATE TABLE IF NOT EXISTS keys (
     id   INTEGER PRIMARY KEY,
@@ -41,7 +46,7 @@ CREATE TABLE IF NOT EXISTS scans (
 );
 
 CREATE TABLE IF NOT EXISTS listings (
-    uuid       TEXT PRIMARY KEY,
+    uuid       BLOB PRIMARY KEY,      -- 16 bytes (see uuid_bytes)
     key        INTEGER NOT NULL REFERENCES keys(id),
     bin        INTEGER NOT NULL,
     price      INTEGER NOT NULL,
@@ -57,7 +62,7 @@ CREATE INDEX IF NOT EXISTS listings_first_seen ON listings(first_seen);
 CREATE INDEX IF NOT EXISTS listings_closed ON listings(closed);
 
 CREATE TABLE IF NOT EXISTS sales (
-    uuid  TEXT PRIMARY KEY,
+    uuid  BLOB PRIMARY KEY,
     key   INTEGER NOT NULL REFERENCES keys(id),
     ts    INTEGER NOT NULL,
     price INTEGER NOT NULL,
@@ -87,11 +92,77 @@ CREATE TABLE IF NOT EXISTS agg_state (
 """
 
 
+# PRAGMA user_version: 0 = auction uuids stored as 32-character text, 1 = as 16-byte blobs.
+SCHEMA_VERSION = 1
+
+
+def uuid_bytes(u: str) -> bytes:
+    """Auction uuids (32 hex digits, maybe with dashes) are stored as their 16 bytes: the
+    uuid is repeated in the table and every index, so this saves ~30% of the database."""
+    h = u.replace("-", "")
+    if len(h) == 32:
+        try:
+            return bytes.fromhex(h)
+        except ValueError:
+            pass
+    return u.encode()  # anything else (only seen in tests) is kept as its text
+
+
+def uuid_str(b: bytes | str) -> str:
+    if isinstance(b, str):
+        return b
+    return b.hex() if len(b) == 16 else b.decode()
+
+
 def connect(path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Bring an older database up to SCHEMA_VERSION. Runs automatically on connect; if
+    `ah-collect` and `serve` start together, one migrates and the other waits for it."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
+        return
+    conn.commit()
+    conn.execute("PRAGMA busy_timeout = 86400000")
+    conn.execute("BEGIN IMMEDIATE")
+    migrated = False
+    try:
+        if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            types = {r[1]: r[2] for r in conn.execute("PRAGMA table_info(listings)")}
+            if types.get("uuid", "").upper() == "TEXT":
+                log.info("upgrading auction database: uuids to 16-byte blobs (one-off)...")
+                t0 = time.monotonic()
+                conn.create_function("uuid_bytes", 1, uuid_bytes, deterministic=True)
+                for table in ("listings", "sales"):
+                    ddl = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()[0]
+                    ddl = ddl.replace(f"TABLE {table}", f"TABLE {table}_new", 1).replace("uuid       TEXT", "uuid       BLOB").replace("uuid  TEXT", "uuid  BLOB")
+                    conn.execute(ddl)
+                    cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+                    sel = ", ".join("uuid_bytes(uuid)" if c == "uuid" else c for c in cols)
+                    conn.execute(f"INSERT INTO {table}_new ({', '.join(cols)}) SELECT {sel} FROM {table}")
+                    conn.execute(f"DROP TABLE {table}")
+                    conn.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
+                for stmt in SCHEMA.split(";"):  # re-create the indexes dropped with the old tables
+                    if "CREATE INDEX" in stmt:
+                        conn.execute(stmt)
+                log.info("auction database upgraded in %.1fs", time.monotonic() - t0)
+                migrated = True
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA busy_timeout = 30000")
+    if migrated:
+        log.info("reclaiming disk space (VACUUM)...")
+        conn.execute("VACUUM")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
 def key_ids(conn: sqlite3.Connection, keys, names: dict[str, str] | None = None) -> dict[str, int]:
@@ -151,7 +222,7 @@ def store_scan(conn: sqlite3.Connection, scan: Scan, fetched_at: float | None = 
         open_now = {r[0] for r in conn.execute("SELECT uuid FROM listings WHERE closed IS NULL")}
         seen = {}
         for li in scan.listings:
-            seen[li.uuid] = li
+            seen[uuid_bytes(li.uuid)] = li
         conn.executemany(
             "INSERT OR IGNORE INTO listings(uuid, key, bin, price, start, end, first_seen) VALUES (?,?,?,?,?,?,?)",
             [(u, ids[li.key], int(li.bin), li.price, li.start, li.end, ts)
@@ -193,13 +264,13 @@ def store_sales(conn: sqlite3.Connection, sales: list[Sale], names: dict[str, st
         before = conn.total_changes
         conn.executemany(
             "INSERT OR IGNORE INTO sales VALUES (?,?,?,?,?)",
-            [(s.uuid, ids[s.key], s.ts, s.price, int(s.bin)) for s in sales],
+            [(uuid_bytes(s.uuid), ids[s.key], s.ts, s.price, int(s.bin)) for s in sales],
         )
         n = conn.total_changes - before
         # A listing we already closed as unsold/unknown turns out to have sold.
         conn.executemany(
             f"UPDATE listings SET outcome = {SOLD} WHERE uuid = ? AND closed IS NOT NULL AND outcome != {SOLD}",
-            [(s.uuid,) for s in sales],
+            [(uuid_bytes(s.uuid),) for s in sales],
         )
     return n
 

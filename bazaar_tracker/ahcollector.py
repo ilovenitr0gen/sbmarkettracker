@@ -25,6 +25,8 @@ class Collector:
         self.conn = conn
         self.names: dict[str, str] = {}
         self.names_at = float("-inf")
+        self.prev: ahapi.Scan | None = None    # last scan fetched (for conditional requests)
+        self.ended_lm: str | None = None
 
     def refresh_names(self) -> None:
         if time.monotonic() - self.names_at < NAMES_EVERY:
@@ -37,13 +39,18 @@ class Collector:
             log.warning("item names fetch failed: %s", e)
 
     def once(self) -> tuple[bool, int]:
-        """One cycle. Returns (stored a new scan?, the scan's lastUpdated in ms)."""
+        """One cycle. Returns (stored a new scan?, the latest scan's lastUpdated in ms)."""
         self.refresh_names()
-        _, sales = ahapi.fetch_ended()
+        lu, sales, self.ended_lm = ahapi.fetch_ended(
+            if_modified_since=self.ended_lm, cache=self.prev.keys if self.prev else None)
         n_sales = ahdb.store_sales(self.conn, sales, self.names)
         t0 = time.monotonic()
-        scan = ahapi.fetch_scan()
+        scan = ahapi.fetch_scan(prev=self.prev)
+        if scan is None:
+            log.debug("AH cache not updated yet (%d new sales)", n_sales)
+            return False, self.prev.last_updated_ms
         stored = ahdb.store_scan(self.conn, scan, names=self.names)
+        self.prev = scan
         log.log(
             logging.INFO if stored else logging.DEBUG,
             "%s AH scan %s: %d listings, %d new sales, %d undecodable (%.1fs)",
@@ -54,7 +61,7 @@ class Collector:
         return stored, scan.last_updated_ms
 
 
-def run(conn: sqlite3.Connection, retain_days: float = 7.0, maintenance_every: float = 3600.0) -> None:
+def run(conn: sqlite3.Connection, retain_days: float | None = None, maintenance_every: float = 3600.0) -> None:
     stop = False
 
     def _stop(*_):
@@ -81,7 +88,7 @@ def run(conn: sqlite3.Connection, retain_days: float = 7.0, maintenance_every: f
         except BazaarAPIError as e:
             log.warning("AH fetch failed: %s", e)
             wait = SLOW_RETRY_SECONDS
-        if time.monotonic() - last_maint >= maintenance_every:
+        if retain_days is not None and time.monotonic() - last_maint >= maintenance_every:
             d = ahdb.prune(conn, retain_days)
             if d:
                 log.info("pruned %d old AH rows", d)

@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Log in</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-0: #f5f5f4;
+    --surface-1: #ffffff;
+    --border: #e2e2e0;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --accent: #257de0;
+    --error: #c43c2c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface-0: #111111;
+      --surface-1: #191919;
+      --border: #2e2e2e;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --accent: #338ced;
+      --error: #e5674f;
+    }
+  }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    background: var(--surface-0); color: var(--text-primary);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  form {
+    width: 280px; padding: 20px; display: grid; gap: 12px;
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+  }
+  h1 { margin: 0; font-size: 16px; }
+  input[type=password] {
+    padding: 6px 10px; font: inherit; color: inherit; background: var(--surface-0);
+    border: 1px solid var(--border); border-radius: 6px;
+  }
+  button {
+    padding: 6px 10px; font: inherit; font-weight: 600; color: #fff; background: var(--accent);
+    border: 0; border-radius: 6px; cursor: pointer;
+  }
+  .msg { color: var(--error); min-height: 1.4em; }
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+  <h1>Market tracker</h1>
+  <input type="hidden" name="next" value="{{next}}">
+  <input type="password" name="password" placeholder="Password" autocomplete="current-password" autofocus required>
+  <button type="submit">Log in</button>
+  <div class="msg">{{msg}}</div>
+</form>
+</body>
+</html>

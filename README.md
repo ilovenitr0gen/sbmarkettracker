@@ -15,7 +15,7 @@ Pure Python standard library. Needs Python 3.9 or newer, nothing to install.
 python -m bazaar_tracker collect --once
 
 # keep collecting every snapshot (about every 20 s). Ctrl+C to stop.
-# Prunes data older than 7 days every hour.
+# Keeps everything; add --retain-days N to delete data older than N days every hour.
 python -m bazaar_tracker collect
 
 # auction house: one full scan + the sales that just ended, every ~60 s. Ctrl+C to stop.
@@ -56,12 +56,36 @@ the same files.
   to filter by product name. Products missing a value sort last.
 * **Graphs** for the selected product (click a row, or use the arrow keys):
   buy order and sell offer, margin, margin %, volume, estimated profit/day, and
-  time at top before being beaten, over all stored history. Hover a graph to read
-  exact values.
+  time at top before being beaten. Pick the time range above the graphs (1h, 24h,
+  7d, 30d or All). When a range holds more snapshots than the graph is pixels wide,
+  each point covers a time bucket and is drawn from its minimum to its maximum;
+  past about 40 days per graph width the buckets come from hourly summaries, where
+  margin, margin % and profit/day are hourly means (they depend on `--tax`, so
+  their min/max can't be stored). Hover a graph to read the values (min – max for
+  a bucket).
 * **Live updates**: the page checks for a new snapshot every 10 seconds and
   updates the list and graphs when one arrives.
 
-`serve` options: `--port 8000`, `--host 127.0.0.1`, `--tax 1.25`.
+`serve` options: `--port 8000`, `--host 127.0.0.1`, `--tax 1.25`,
+`--password-file FILE`.
+
+## Password
+
+Every page and API endpoint needs a login. The password is read from
+`--password-file FILE` if given, else the `BAZAAR_TRACKER_PASSWORD` environment
+variable, else it is `greg`. Change it by restarting `serve` with a new value.
+
+* Logging in at `/login` sets a session cookie (`HttpOnly`, `SameSite=Strict`) that
+  lasts 7 days from login. Sessions are kept in memory, so restarting `serve` logs
+  everyone out. `/logout` ends the session.
+* Failed logins are rate limited, also in memory. Per client IP the first 5 failures
+  are free; after the n-th failure the IP is locked out for min(2^(n−5), 900) seconds.
+  A successful login resets the count. Across all IPs at most 100 failures per rolling
+  hour are allowed; past that every login (including the right password) is refused
+  until the hour slides on. Refused attempts get `429` with `Retry-After`.
+* The server speaks plain HTTP, so on a network the password and cookie travel
+  unencrypted, and `greg` is easy to guess. Use a long random password if the page is
+  reachable from outside your machine.
 
 ## How the numbers are worked out
 
@@ -217,9 +241,18 @@ folder is never copied into the Nix store.
 |---|---|
 | `products` | product id lookup (`ENCHANTED_DIAMOND` -> 17) |
 | `snapshots` | one row per API update stored (`ts` = API `lastUpdated`, seconds) |
-| `quotes` | the timeseries: one row per product per snapshot (pruned after `--retain-days`, default 7) |
-| `spells` / `spell_state` | finished / still-open stretches of one price at the top of each side of the book |
+| `quotes_hot` | the timeseries for the current hour: one row per product per snapshot, clustered by time so each snapshot is appended in one place |
+| `quotes_hour` | every finished hour, one row per product: all its snapshots packed column by column and zlib-compressed (lossless, ~12x smaller) |
+| `hour_stats` | per product and hour: the sums behind the 24h averages and the min/max of the graphed series (for long graph ranges) |
+| `spells` / `spell_state` | finished / still-open stretches of one price at the top of each side of the book (finished ones kept 25 h: only the last 24 h are used) |
 | `avg_state` | running sums behind the 24h averages, updated as each snapshot arrives |
+
+Everything is kept forever unless `collect` is given `--retain-days N` (or you run
+`prune --retain-days N`).
+
+Older databases are upgraded automatically the first time any command opens them
+(a one-off that took ~45 s for 25 hours of data, then a `VACUUM` to return the
+freed space). Stop running collectors from the old version before upgrading.
 
 Hypixel's field names are backwards from what you'd expect, so they are
 translated on the way in:
@@ -242,18 +275,22 @@ Storage is diff-based, because almost every listing is unchanged from one scan t
 | `agg` | lowest BIN, 2nd-lowest BIN and listing counts per key, written only when one of them changes (a step function), plus a full row after a collector gap |
 | `agg_state` | the current value per key |
 
-`ah-collect` prunes data older than `--retain-days` (default 7) every hour; the
-aggregate value in force at the cut-off is kept. `ah-prune` does it by hand.
+`ah-collect` keeps everything unless given `--retain-days N`, which prunes data older
+than N days every hour; the aggregate value in force at the cut-off is kept.
+`ah-prune --retain-days N` does it by hand. Auction uuids are stored as 16-byte blobs
+(older databases are converted automatically on first open).
 
 ## Disk use
 
-The API updates about every 20 seconds and lists ~2,260 products. Each
-snapshot is about 170 KB in SQLite, so capturing every snapshot is about
-735 MB per day, or roughly 5 GB with the 7-day retention.
-Lower it with `--retain-days 2` (about 1.5 GB) or `--interval 60`.
+The API updates about every 20 seconds and lists ~2,260 products. Packed hours
+take ~5.7 bytes per product per snapshot, plus ~11 MB/day of hourly summaries:
+about 65 MB per day, or ~24 GB per year. A snapshot writes ~0.7 MB to the
+SQLite WAL (one ~45 MB write when an hour is packed), against ~14 MB per
+snapshot when every product's row went to a different page.
 
-The auction house database grows by the new listings and sales (each ~100 bytes) and
-the aggregate rows that changed (about 5% of ~4,300 keys per scan in testing).
+The auction house database grows by the new listings (~385k/day, ~140 bytes each
+with indexes) and sales, plus the aggregate rows that changed (about 5% of ~4,300
+keys per scan in testing): roughly 20 GB per year.
 
 ## Tests
 

@@ -87,28 +87,50 @@ def parse(payload: dict[str, Any], fetched_at: float | None = None) -> Snapshot:
     )
 
 
-def fetch_raw(url: str = BAZAAR_URL, timeout: float = 30.0) -> dict[str, Any]:
-    req = urllib.request.Request(
-        url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"}
-    )
+def fetch_conditional(
+    url: str = BAZAAR_URL, timeout: float = 30.0, if_modified_since: str | None = None
+) -> tuple[dict[str, Any] | None, str | None]:
+    """GET ``url`` as JSON. With ``if_modified_since`` (a ``Last-Modified`` value from an
+    earlier response) the server answers 304 when nothing changed: then the payload is None
+    and nothing is downloaded. Returns (payload or None, this response's Last-Modified)."""
+    headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"}
+    if if_modified_since:
+        headers["If-Modified-Since"] = if_modified_since
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = resp.read()
             if resp.headers.get("Content-Encoding") == "gzip":
                 body = gzip.decompress(body)
+            last_modified = resp.headers.get("Last-Modified")
     except urllib.error.HTTPError as e:
+        if e.code == 304:
+            return None, e.headers.get("Last-Modified") or if_modified_since
         raise BazaarAPIError(f"HTTP {e.code} from {url}") from e
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise BazaarAPIError(f"Network error fetching {url}: {e}") from e
-    return json.loads(body)
+    try:
+        return json.loads(body), last_modified
+    except ValueError as e:
+        raise BazaarAPIError(f"bad JSON from {url}") from e
 
 
-def fetch(url: str = BAZAAR_URL, retries: int = 3, timeout: float = 30.0) -> Snapshot:
-    """Fetch and parse a snapshot, retrying with exponential backoff."""
+def fetch_raw(url: str = BAZAAR_URL, timeout: float = 30.0) -> dict[str, Any]:
+    return fetch_conditional(url, timeout)[0]
+
+
+def fetch(
+    url: str = BAZAAR_URL, retries: int = 3, timeout: float = 30.0, if_modified_since: str | None = None
+) -> tuple[Snapshot | None, str | None]:
+    """Fetch and parse a snapshot, retrying with exponential backoff.
+    Returns (snapshot, Last-Modified); the snapshot is None if the server said 304."""
     delay = 2.0
     for attempt in range(retries + 1):
         try:
-            return parse(fetch_raw(url, timeout), fetched_at=time.time())
+            payload, lm = fetch_conditional(url, timeout, if_modified_since)
+            if payload is None:
+                return None, lm
+            return parse(payload, fetched_at=time.time()), lm
         except BazaarAPIError:
             if attempt == retries:
                 raise

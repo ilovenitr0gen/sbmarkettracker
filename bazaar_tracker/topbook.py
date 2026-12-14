@@ -77,7 +77,7 @@ def catch_up(conn: sqlite3.Connection) -> int:
     for ts in todo:
         prices: dict[tuple[int, str], float | None] = {}
         for product, sell, buy in conn.execute(
-            "SELECT product, insta_buy, insta_sell FROM quotes WHERE ts = ?", (ts,)
+            "SELECT product, insta_buy, insta_sell FROM quotes_hot WHERE ts = ?", (ts,)
         ):
             prices[(product, "sell")] = sell
             prices[(product, "buy")] = buy

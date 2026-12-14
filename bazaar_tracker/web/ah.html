@@ -118,6 +118,7 @@
   #chart-panel { overflow: auto; padding: 12px 16px; }
   #chart-panel h2 { font-size: 15px; margin: 0 0 2px; font-weight: 600; }
   #chart-sub { color: var(--text-secondary); margin-bottom: 8px; }
+  .range-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
   .chart { position: relative; margin-bottom: 14px; }
   .chart-head { display: flex; gap: 14px; align-items: baseline; margin-bottom: 2px; }
   .chart-title { font-weight: 600; }
@@ -194,6 +195,15 @@
   <section class="panel" id="chart-panel" aria-label="Graphs">
     <h2 id="product-name">Select an item</h2>
     <div id="chart-sub"></div>
+    <div class="range-row">
+      <div class="seg" id="range" role="group" aria-label="Time range">
+        <button type="button" data-range="3600" aria-pressed="false">1h</button>
+        <button type="button" data-range="86400" aria-pressed="false">24h</button>
+        <button type="button" data-range="604800" aria-pressed="false">7d</button>
+        <button type="button" data-range="2592000" aria-pressed="false">30d</button>
+        <button type="button" data-range="all" aria-pressed="true">All</button>
+      </div>
+    </div>
     <div id="charts"></div>
   </section>
 </main>
@@ -255,6 +265,7 @@ const state = {
   tab: "items", items: [], under: [], ts: null, hours: 0,
   sort: { items: ["sales_h", -1], under: ["profit", -1] }, filter: "",
   selected: null, series: null, hoverT: null,
+  range: "all",   // graph time range in seconds, or "all"
 };
 const $ = id => document.getElementById(id);
 const headRow = $("head-row"), rowsEl = $("rows");
@@ -562,10 +573,18 @@ window.addEventListener("resize", drawCharts);
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawCharts);
 
 // ---------- data ----------
-async function getJSON(url) {
-  const r = await fetch(url, { cache: "no-store" });
+// With conditional=true the request carries the ETag of the last response for this URL;
+// if nothing changed the server answers 304 and this returns null (no download, no parse).
+const etags = new Map();
+async function getJSON(url, conditional = false) {
+  const headers = conditional && etags.has(url) ? { "If-None-Match": etags.get(url) } : {};
+  const r = await fetch(url, { cache: "no-store", headers });
+  if (r.status === 401) { location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search); return new Promise(() => {}); }
+  if (r.status === 304) return null;
   if (!r.ok) throw new Error(`${r.status} ${url}`);
-  return r.json();
+  const data = await r.json();
+  if (conditional && r.headers.get("ETag")) etags.set(url, r.headers.get("ETag"));
+  return data;
 }
 let seriesReq = 0;
 async function select(key, name) {
@@ -574,11 +593,18 @@ async function select(key, name) {
   $("chart-sub").textContent = key + " · loading…";
   renderList();
   const n = ++seriesReq;
-  const d = await getJSON("/api/ah/series?key=" + encodeURIComponent(key));
+  const d = await getJSON(`/api/ah/series?key=${encodeURIComponent(key)}&range=${state.range}`);
   if (n !== seriesReq) return;
   state.series = d.steps && d.steps.ts ? d : null;
   $("chart-sub").textContent = key + (d.gaps && d.gaps.length ? ` · ${d.gaps.length} collection gap(s) left blank` : "");
   drawCharts();
+}
+for (const b of document.querySelectorAll("#range button")) {
+  b.addEventListener("click", () => {
+    state.range = b.dataset.range;
+    for (const o of document.querySelectorAll("#range button")) o.setAttribute("aria-pressed", o === b ? "true" : "false");
+    if (state.selected) select(state.selected, $("product-name").textContent);
+  });
 }
 async function loadUnder() {
   const d = await getJSON("/api/ah/underpriced");
@@ -587,7 +613,8 @@ async function loadUnder() {
 }
 async function poll() {
   try {
-    const d = await getJSON("/api/ah/latest");
+    const d = await getJSON("/api/ah/latest", true);
+    if (d === null) { setTimeout(poll, POLL_MS); return; }  // unchanged since the last poll
     const changed = d.ts !== state.ts;
     state.items = d.items; state.ts = d.ts; state.hours = d.hours;
     if (d.ts == null) {

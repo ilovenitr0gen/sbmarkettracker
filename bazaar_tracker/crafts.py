@@ -219,5 +219,5 @@ def bazaar_prices(conn) -> dict[str, dict]:
         }
         for r in conn.execute(
             """SELECT p.product_id, q.insta_buy, q.insta_sell, q.buy_moving_week, q.sell_moving_week
-               FROM quotes q JOIN products p ON p.id = q.product WHERE q.ts = ?""", (ts,))
+               FROM quotes_hot q JOIN products p ON p.id = q.product WHERE q.ts = ?""", (ts,))
     }

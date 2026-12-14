@@ -95,13 +95,13 @@ class StoreTest(unittest.TestCase):
         # a sells, c is removed unsold, d appears
         ahdb.store_sales(self.conn, [ahapi.Sale("a", "X", 1050, 100, True)])
         self.scan(1060, [L("b", "X", 120, 990), L("d", "X", 110, 1040)])
-        out = {r[0]: (r[1], r[2], r[3]) for r in self.q("SELECT uuid, closed, last_seen, outcome FROM listings")}
+        out = {ahdb.uuid_str(r[0]): (r[1], r[2], r[3]) for r in self.q("SELECT uuid, closed, last_seen, outcome FROM listings")}
         self.assertEqual(out["a"], (1060, 1000, ahdb.SOLD))
         self.assertEqual(out["c"], (1060, 1000, ahdb.UNSOLD))
         self.assertEqual(out["b"], (None, None, None))
         # a sale reported after the listing was closed flips it to sold
         ahdb.store_sales(self.conn, [ahapi.Sale("c", "Y", 1055, 5, True)])
-        self.assertEqual(self.q("SELECT outcome FROM listings WHERE uuid='c'")[0][0], ahdb.SOLD)
+        self.assertEqual(self.q("SELECT outcome FROM listings WHERE uuid=CAST('c' AS BLOB)")[0][0], ahdb.SOLD)
         # aggregates: X changed (100,120 -> 110,120), Y vanished -> one empty row
         rows = self.q("SELECT k.key, a.ts, a.lowest_bin, a.second_bin, a.n_listings FROM agg a JOIN keys k ON k.id=a.key ORDER BY k.key, a.ts")
         self.assertEqual([tuple(r) for r in rows], [("X", 1000, 100, 120, 2), ("X", 1060, 110, 120, 2),
@@ -113,7 +113,7 @@ class StoreTest(unittest.TestCase):
     def test_gap_marks_unknown_and_rewrites_aggregates(self):
         self.scan(1000, [L("a", "X", 100), L("b", "X", 200)])
         self.scan(5000, [L("b", "X", 200)])  # collector was off
-        self.assertEqual(self.q("SELECT outcome FROM listings WHERE uuid='a'")[0][0], ahdb.UNKNOWN)
+        self.assertEqual(self.q("SELECT outcome FROM listings WHERE uuid=CAST('a' AS BLOB)")[0][0], ahdb.UNKNOWN)
         self.assertEqual(self.q("SELECT gap FROM scans WHERE ts=5000")[0][0], 1)
         self.scan(5060, [L("b", "X", 200)])
         self.assertEqual(self.q("SELECT COUNT(*) FROM agg WHERE ts=5060")[0][0], 0)
@@ -152,6 +152,22 @@ class StoreTest(unittest.TestCase):
         self.assertAlmostEqual(r["sales_day"], 144.0)
         s = ahstats.series(self.conn, "X")
         self.assertEqual(s["steps"]["lowest_bin"][-1], 600)
+
+
+    def test_series_range_keeps_value_in_force(self):
+        self.scan(1000, [L("a", "X", 100, 990)])
+        self.scan(1060, [L("a", "X", 100, 990), L("b", "X", 90, 1000)])
+        for t in range(1120, 8000, 60):
+            self.scan(t, [L("a", "X", 100, 990), L("b", "X", 90, 1000)])
+        full = ahstats.series(self.conn, "X")
+        self.assertEqual(full["steps"]["lowest_bin"][:2], [100, 90])
+        part = ahstats.series(self.conn, "X", range_s=3600)
+        now = ahstats.latest_ts(self.conn)
+        self.assertEqual(part["first"], now - 3600)
+        self.assertEqual(part["steps"]["ts"], [now - 3600])   # moved to the range start
+        self.assertEqual(part["steps"]["lowest_bin"], [90])
+        self.assertLessEqual(part["hourly"]["ts"][0], now - 3600)
+        self.assertGreater(part["hourly"]["ts"][0], now - 7200)
 
 
 class ValueTest(unittest.TestCase):
@@ -283,3 +299,23 @@ class PlayerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AHMigrationTest(unittest.TestCase):
+    def test_text_uuids_become_blobs(self):
+        import os, sqlite3, tempfile
+        path = os.path.join(tempfile.mkdtemp(), "old.db")
+        old = sqlite3.connect(path)
+        old.executescript(ahdb.SCHEMA.replace("BLOB PRIMARY KEY", "TEXT PRIMARY KEY")
+                          .replace("uuid       TEXT PRIMARY KEY,      -- 16 bytes (see uuid_bytes)", "uuid       TEXT PRIMARY KEY,"))
+        u = "0123456789abcdef0123456789abcdef"
+        old.execute("INSERT INTO keys VALUES (1, 'X', 'X')")
+        old.execute("INSERT INTO listings VALUES (?, 1, 1, 5, 0, 10, 0, NULL, NULL, NULL)", (u,))
+        old.execute("INSERT INTO sales VALUES (?, 1, 5, 5, 1)", (u,))
+        old.commit()
+        old.close()
+        conn = ahdb.connect(path)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], ahdb.SCHEMA_VERSION)
+        self.assertEqual(conn.execute("SELECT uuid FROM listings").fetchone()[0], bytes.fromhex(u))
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM sales s JOIN listings l ON l.uuid = s.uuid").fetchone()[0], 1)
+        self.assertEqual(ahdb.uuid_str(conn.execute("SELECT uuid FROM sales").fetchone()[0]), u)

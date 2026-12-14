@@ -81,11 +81,19 @@ class TimeseriesTest(unittest.TestCase):
         self.assertEqual(by["ENCHANTED_DIAMOND"]["sell_offer"], 105)
         self.assertIsNone(by["EMPTY_ITEM"]["margin"])
 
+    def test_out_of_order_snapshot_skipped(self):
+        self.assertFalse(db.store_snapshot(self.conn, api.parse(payload((self.base + 30) * 1000, 1, 1))))
+
     def test_prune(self):
+        conn = db.connect(":memory:")
         old = int(time.time()) - 30 * 86400
-        db.store_snapshot(self.conn, api.parse(payload(old * 1000, 1, 1)))
-        self.assertEqual(db.prune(self.conn, 7), 2)  # both products of the old snapshot
-        self.assertEqual(len(timeseries.product_series(self.conn, "ENCHANTED_DIAMOND")["ts"]), 3)
+        db.store_snapshot(conn, api.parse(payload(old * 1000, 1, 1)))
+        for i in range(3):
+            db.store_snapshot(conn, api.parse(payload((self.base + i * 60) * 1000, 110, 100)))
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM quotes_hour").fetchone()[0], 2)  # old hour packed
+        self.assertEqual(db.prune(conn, 7), 2)  # both products of the old snapshot
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM quotes_hour").fetchone()[0], 0)
+        self.assertEqual(len(timeseries.product_series(conn, "ENCHANTED_DIAMOND")["ts"]), 3)
 
 
 class ServerTest(unittest.TestCase):

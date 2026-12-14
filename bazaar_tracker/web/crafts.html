@@ -339,6 +339,7 @@ async function load() {
   let d;
   try {
     const r = await fetch("/api/crafts?" + q, { cache: "no-store" });
+    if (r.status === 401) { location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search); return new Promise(() => {}); }
     d = await r.json();
   } catch (e) { $("status").textContent = "Can't reach the server: " + e.message; return; }
   const note = [];

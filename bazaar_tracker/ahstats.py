@@ -9,7 +9,7 @@ from __future__ import annotations
 import sqlite3
 from statistics import median
 
-from .ahdb import GAP_SECONDS, SOLD, UNSOLD
+from .ahdb import GAP_SECONDS, SOLD, UNSOLD, uuid_str
 
 WINDOW = 24 * 3600
 BUCKET = 3600
@@ -135,18 +135,25 @@ def latest(conn: sqlite3.Connection) -> tuple[int | None, float, list[dict]]:
     return now, hours, out
 
 
-def series(conn: sqlite3.Connection, key: str) -> dict:
+def series(conn: sqlite3.Connection, key: str, range_s: int | None = None) -> dict:
     """Charts for one key: step series (lowest / 2nd-lowest BIN, listing count) and hourly
-    buckets (median sale price, sales/h, new listings/h, unsold removals/h)."""
+    buckets (median sale price, sales/h, new listings/h, unsold removals/h), over the last
+    ``range_s`` seconds (default: everything stored)."""
     kid = conn.execute("SELECT id FROM keys WHERE key = ?", (key,)).fetchone()
     now = latest_ts(conn)
     if kid is None or now is None:
         return {"steps": {}, "hourly": {}, "gaps": []}
     kid = kid[0]
     first = conn.execute("SELECT MIN(ts) FROM scans").fetchone()[0]
+    if range_s:
+        first = max(first, now - range_s)
     steps = {"ts": [], "lowest_bin": [], "second_bin": [], "listings": []}
-    for r in conn.execute("SELECT * FROM agg WHERE key = ? ORDER BY ts", (kid,)):
-        steps["ts"].append(r["ts"])
+    # the value in force at the start of the range, then every change after it
+    before = conn.execute("SELECT * FROM agg WHERE key = ? AND ts < ? ORDER BY ts DESC LIMIT 1", (kid, first)).fetchone()
+    rows = ([before] if before else []) + conn.execute(
+        "SELECT * FROM agg WHERE key = ? AND ts >= ? ORDER BY ts", (kid, first)).fetchall()
+    for r in rows:
+        steps["ts"].append(max(r["ts"], first))
         steps["lowest_bin"].append(r["lowest_bin"])
         steps["second_bin"].append(r["second_bin"])
         steps["listings"].append(r["n_listings"])
@@ -197,7 +204,7 @@ def underpriced(conn: sqlite3.Connection) -> tuple[int | None, list[dict]]:
             if profit <= 0:
                 continue
             out.append({
-                "uuid": uuid, "key": names[k][0], "name": names[k][1], "price": price,
+                "uuid": uuid_str(uuid), "key": names[k][0], "name": names[k][1], "price": price,
                 "value": v, "value_src": src, "median_sale": med, "next_bin": other,
                 "profit": profit, "profit_pct": profit / price * 100 if price else None,
                 "sales_day": st["sales_h"] * 24 if st.get("sales_h") is not None else None,
