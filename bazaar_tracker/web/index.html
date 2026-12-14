@@ -48,6 +48,8 @@
   }
   header h1 { font-size: 16px; margin: 0; font-weight: 600; }
   #status { color: var(--text-secondary); }
+  header a.logout { margin-left: auto; color: var(--text-secondary); text-decoration: none; padding: 2px 8px; border-radius: 6px; }
+  header a.logout:hover { color: var(--text-primary); background: var(--row-hover); }
   main {
     display: grid; grid-template-columns: minmax(660px, 55%) 1fr; gap: 16px;
     padding: 16px 20px; height: calc(100vh - 47px);
@@ -66,6 +68,10 @@
     border: 1px solid var(--border); border-radius: 6px;
   }
   #count { color: var(--text-secondary); white-space: nowrap; }
+  #maxprice { width: 90px; text-align: right; }
+  #maxprice[aria-invalid="true"] { border-color: var(--series-2); outline: 1px solid var(--series-2); }
+  #list-panel .controls:first-child label { color: var(--text-secondary); white-space: nowrap; }
+  #maxprice { padding: 3px 6px; font: inherit; color: var(--text-primary); background: var(--surface-0); border: 1px solid var(--border); border-radius: 6px; }
   #list-panel .mode-row { padding-top: 0; }
   #list-panel .controls:first-child { border-bottom: none; }
   .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
@@ -148,11 +154,13 @@
   <h1>Bazaar Tracker</h1>
   <nav class="pages"><a href="/" aria-current="page">Bazaar</a><a href="/ah">Auction house</a><a href="/crafts">Crafts &amp; forge</a></nav>
   <span id="status">Loading…</span>
+  <a class="logout" href="/logout">Log out</a>
 </header>
 <main>
   <section class="panel" id="list-panel" aria-label="Products">
     <div class="controls">
       <input id="search" type="search" placeholder="Filter products…" aria-label="Filter products">
+      <label title="Hide products whose buy order (as shown: current or 24h average, per the switch) is above this. Accepts k / m / b, e.g. 2.5m. Empty = no limit.">Max price <input id="maxprice" type="text" inputmode="decimal" placeholder="no limit" aria-label="Max price in coins"> coins</label>
       <span id="count"></span>
     </div>
     <div class="controls mode-row">
@@ -381,11 +389,32 @@ document.getElementById("search").addEventListener("input", e => {
   renderList();
 });
 
+// Max price input: plain number, optionally with a k / m / b suffix (case-insensitive);
+// commas, underscores and spaces are ignored. Empty → null (no limit); unparseable → NaN.
+function parseCoins(s) {
+  s = s.trim().toLowerCase().replace(/[,_\s]/g, "");
+  if (!s) return null;
+  const m = /^(\d+(?:\.\d*)?|\.\d+)([kmb]?)$/.exec(s);
+  return m ? Number(m[1] + "e" + { "": 0, k: 3, m: 6, b: 9 }[m[2]]) : NaN;  // exact decimal scaling
+}
+// Reads the input, flags it when invalid, and returns the limit (null = no limit).
+function maxPrice() {
+  const el = document.getElementById("maxprice"), v = parseCoins(el.value);
+  el.setAttribute("aria-invalid", Number.isNaN(v) ? "true" : "false");
+  return Number.isNaN(v) ? null : v;
+}
+// Kept iff the price is known and ≤ the limit; with no limit every row is kept.
+function underMax(v, max) { return max == null || (v != null && v <= max); }
+const BUY_COL = COLUMNS.find(c => c.key === "buy_order");
+document.getElementById("maxprice").addEventListener("input", renderList);
+
 function sortedFiltered() {
   const f = state.filter;
-  const list = f
+  let list = f
     ? state.products.filter(p => p.product.toLowerCase().includes(f.replace(/ /g, "_")) || prettyName(p.product).toLowerCase().includes(f))
     : state.products.slice();
+  const max = maxPrice();
+  if (max != null) list = list.filter(p => underMax(val(p, BUY_COL), max));
   const k = state.sortKey, d = state.sortDir;
   const col = COLUMNS.find(c => c.key === k);
   list.sort((a, b) => {

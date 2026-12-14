@@ -49,6 +49,8 @@
   }
   header h1 { font-size: 16px; margin: 0; font-weight: 600; }
   #status { color: var(--text-secondary); }
+  header a.logout { margin-left: auto; color: var(--text-secondary); text-decoration: none; padding: 2px 8px; border-radius: 6px; }
+  header a.logout:hover { color: var(--text-primary); background: var(--row-hover); }
   main {
     display: grid; grid-template-columns: minmax(660px, 55%) 1fr; gap: 16px;
     padding: 16px 20px; height: calc(100vh - 47px);
@@ -148,6 +150,8 @@
     border: 1px solid var(--border); border-radius: 6px;
   }
   .controls input[type=number] { width: 90px; text-align: right; }
+  #maxprice { width: 90px; text-align: right; }
+  #maxprice[aria-invalid="true"] { border-color: var(--series-2); outline: 1px solid var(--series-2); }
   .controls button.act {
     font: inherit; padding: 3px 12px; border: 1px solid var(--border); border-radius: 6px;
     background: var(--surface-1); color: var(--text-primary); cursor: pointer;
@@ -167,6 +171,7 @@
   <h1>Crafts &amp; forge</h1>
   <nav class="pages"><a href="/">Bazaar</a><a href="/ah">Auction house</a><a href="/crafts" aria-current="page">Crafts &amp; forge</a></nav>
   <span id="status">Loading…</span>
+  <a class="logout" href="/logout">Log out</a>
 </header>
 <main>
   <section class="panel" id="list-panel" aria-label="Recipes">
@@ -191,6 +196,7 @@
       <select id="profile" hidden aria-label="Profile"></select>
       <button class="act" id="apply" type="button">Apply</button>
       <label title="Hide recipes you can do fewer times than this per day (crafts/day as in the column)">Min crafts/day <input id="mincrafts" type="number" min="0" step="0.1" value="0.1"></label>
+      <label title="Hide recipes whose ingredient cost per craft (as shown, for the current pricing mode and multi-level setting) is above this. Accepts k / m / b, e.g. 2.5m. Empty = no limit.">Max price <input id="maxprice" type="text" inputmode="decimal" placeholder="no limit" aria-label="Max price in coins"> coins</label>
       <input id="search" type="search" placeholder="Filter recipes…" aria-label="Filter recipes">
       <span id="count"></span>
     </div>
@@ -262,12 +268,30 @@ function renderHead() {
   }
 }
 function rowId(r) { return r.output + "|" + r.ingredients.map(i => i.id + ":" + i.qty).join(","); }
+// Max price input: plain number, optionally with a k / m / b suffix (case-insensitive);
+// commas, underscores and spaces are ignored. Empty → null (no limit); unparseable → NaN.
+function parseCoins(s) {
+  s = s.trim().toLowerCase().replace(/[,_\s]/g, "");
+  if (!s) return null;
+  const m = /^(\d+(?:\.\d*)?|\.\d+)([kmb]?)$/.exec(s);
+  return m ? Number(m[1] + "e" + { "": 0, k: 3, m: 6, b: 9 }[m[2]]) : NaN;  // exact decimal scaling
+}
+// Reads the input, flags it when invalid, and returns the limit (null = no limit).
+function maxPrice() {
+  const el = document.getElementById("maxprice"), v = parseCoins(el.value);
+  el.setAttribute("aria-invalid", Number.isNaN(v) ? "true" : "false");
+  return Number.isNaN(v) ? null : v;
+}
+// Kept iff the price is known and ≤ the limit; with no limit every row is kept.
+function underMax(v, max) { return max == null || (v != null && v <= max); }
 function shown() {
   const f = state.filter.toLowerCase();
   let rows = state.rows;
   if (state.market) rows = rows.filter(r => r.market === state.market);
   const minCrafts = +$("mincrafts").value || 0;
   rows = rows.filter(r => r.crafts_day == null || r.crafts_day >= minCrafts);
+  const max = maxPrice();
+  if (max != null) rows = rows.filter(r => underMax(r.cost, max));
   if (f) rows = rows.filter(r => r.name.toLowerCase().includes(f) || r.output.toLowerCase().includes(f));
   const [k, d] = state.sort[state.kind];
   return rows.slice().sort((a, b) => {
@@ -374,6 +398,7 @@ $("user").addEventListener("keydown", e => { if (e.key === "Enter") $("apply").c
 $("profile").addEventListener("change", e => { state.profile = e.target.value; load(); });
 $("search").addEventListener("input", e => { state.filter = e.target.value; renderList(); });
 $("mincrafts").addEventListener("input", renderList);
+$("maxprice").addEventListener("input", renderList);
 renderHead();
 load();
 setInterval(load, POLL_MS);
