@@ -7,7 +7,7 @@ import logging
 
 import os
 
-from . import ahcollector, ahdb, auth, collector, db, server, timeseries
+from . import ahcollector, ahdb, auth, collector, db, fusion, server, timeseries
 
 
 def cmd_collect(conn, a):
@@ -57,6 +57,33 @@ def cmd_ah_prune(a):
         conn.close()
 
 
+def cmd_fusion_check(a):
+    cache = a.cache_dir or os.path.dirname(os.path.abspath(a.db))
+    fusion._MEM.clear()
+    data = fusion.load(cache)
+    print(f"fusion data: {len(data['shards'])} shards, {len(data['recipes'])} recipes")
+    bad = bool(data.get("cached_errors") or data.get("rejected"))
+    for e in data.get("rejected") or []:
+        print("REJECTED DOWNLOAD:", e)
+    for e in data.get("cached_errors") or []:
+        print("ERROR:", e)
+    for w in data["warnings"]:
+        print("warning:", w)
+    if not a.no_coflnet:
+        import json
+        import urllib.request
+        from .api import USER_AGENT
+        req = urllib.request.Request(fusion.COFLNET_URL, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            flips = json.loads(r.read())
+        ok, problems = fusion.coflnet_check(data, flips)
+        print(f"Coflnet: {ok} of {len(flips)} fusion flips match a recipe exactly")
+        for p in problems:
+            print("MISMATCH:", p)
+        bad = bad or bool(problems)
+    raise SystemExit(1 if bad else 0)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="bazaar_tracker", description=__doc__)
     p.add_argument("--db", default="bazaar.db", help="SQLite file (default: bazaar.db)")
@@ -96,6 +123,12 @@ def main(argv=None):
     s = sub.add_parser("ah-prune", help="delete auction house data older than --retain-days")
     s.add_argument("--retain-days", type=float, required=True)
     s.set_defaults(afn=cmd_ah_prune)
+
+    s = sub.add_parser("fusion-check", help="verify the shard fusion data and compare it with Coflnet's "
+                       "fusion flips")
+    s.add_argument("--cache-dir", help="where the fusion data is cached (default: the --db file's folder)")
+    s.add_argument("--no-coflnet", action="store_true", help="skip the Coflnet comparison")
+    s.set_defaults(afn=cmd_fusion_check)
 
     a = p.parse_args(argv)
     logging.basicConfig(

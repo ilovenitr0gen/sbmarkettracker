@@ -22,7 +22,7 @@ python -m bazaar_tracker collect
 python -m bazaar_tracker ah-collect
 
 # in another terminal: the live web pages at http://127.0.0.1:8000/
-# (Bazaar at /, auction house at /ah, crafts & forge at /crafts)
+# (Bazaar at /, auction house at /ah, crafts & forge at /crafts, shard fusion at /fusion)
 python -m bazaar_tracker serve
 ```
 
@@ -213,6 +213,68 @@ collection tiers (co-op totals, and the tiers the game has recorded), slayer lev
 (museum, boss collections, skills, …) can't be checked, so those recipes are shown with
 an *unverified* tag, as are collection requirements when the player's collections API
 setting is off. Recipes with no listed requirement count as unlocked.
+
+## Shard fusion (page `/fusion`)
+
+Lists every profitable shard fusion. Neither the Hypixel API nor the NEU repo has fusion
+recipes, so they come from `fusion-data.json` in the latest
+[SkyShards-Parser](https://github.com/Campionnn/SkyShards-Parser) release (MIT), which derives
+all ~131k recipes from the wiki's fusion rules and checks itself against the wiki. `serve`
+downloads it together with NEU's `constants/attribute_shards.json`, caches both in
+`fusion-data.json` next to the database (`--cache-dir` to change) and refreshes daily.
+Shard prices are the Bazaar products `SHARD_*` from the snapshots `collect` already stores.
+
+**Checks.** Every download is checked before use; any failure rejects it and the previous
+copy stays in use (the page says so):
+
+* each shard's ID prefix matches its rarity, and its fuse amount follows the family rule
+  (1 for Chameleon, 2 for Reptile / Amphibian / Elemental, and Axolotl, which the wiki
+  counts as Amphibian; 5 otherwise);
+* each shard's ID and rarity match NEU's shard list for the same Bazaar product;
+* every recipe makes 1 or 2 shards, uses known shards, never outputs one of its inputs,
+  and no input pair has more than 3 outputs.
+
+Shards missing on one side (in NEU or on the Bazaar but not in the data, or the reverse)
+and family differences from NEU are shown as warnings on the page. `bazaar-tracker
+fusion-check` runs the checks from the command line and compares the data with
+[Coflnet's fusion flips](https://sky.coflnet.com/fusion) (`--no-coflnet` to skip).
+
+**Numbers.** For a recipe r with inputs a, b, output o and listed quantity n_r, fuse amounts
+f_a, f_b, tax t and Pure Reptile chance ρ:
+
+* N_r = n_r × (1 + ρ) if a or b is a Reptile family shard (Chameleon included), else n_r;
+* cost C_r = f_a c(a) + f_b c(b) (a = b uses f_a + f_b of it); revenue R_r = N_r s(o)(1 − t);
+* profit/fusion = R_r − C_r, profit % = 100 × profit ÷ C_r;
+* fusions/day = min(sell volume of o per day ÷ N_r, min over bought shards l of
+  volume_l per day ÷ Q_l), profit/day = profit/fusion × fusions/day.
+
+Prices and volumes per mode are as on the crafts page (Bazaar rows of the table above).
+An empty side of the book (no price) means the shard can't be bought or sold there. Only
+recipes with positive profit and at least *Min fusions/day* (default 0.1) are listed.
+
+* **Per output / Per recipe.** Per output (the default) shows each output shard's best
+  recipe by profit/day; ▸ expands up to 10 other profitable recipes for it. Per recipe
+  lists them all.
+* **Multi-step** costs each shard at the cheaper of buying and fusing it,
+  c(x) = min(buy(x), min over recipes r → x of (f_a c(a) + f_b c(b)) ÷ N_r), a least fixed
+  point found by worklist relaxation (a shard's cost must improve by more than 1e-9
+  relative, at most 200 times per shard). A loop of recipes is only used if it gains
+  shards, so the costs stay finite. The amounts Q_l of each bought shard solve the linear
+  system of the chosen recipes, so loops are counted exactly. The detail panel lists what
+  gets fused along the way and what gets bought.
+* **Hide thin markets below X %** treats shards whose 24h weighted buy order is below X %
+  of the weighted sell offer (the Bazaar page's ratio; no weighted prices = thin) as not
+  tradeable. In multi-step mode such a shard can still be fused as an intermediate.
+* **Pure Reptile** is a % input. *Look up* fills it from a player's profile (needs the
+  Hypixel API key, as on the crafts page): `attributes.stacks.pure_reptile` is the number of
+  Crocodile shards syphoned, the level is how many of NEU's cumulative thresholds for its
+  rarity that reaches (Rare: 1, 3, 6, 9, 13, 17, 22, 28, 36, 48), and the chance is 2 % per level.
+* **History.** Selecting a row charts that recipe (its current inputs, or in multi-step mode
+  its current bought shards, and output) priced at every stored snapshot: profit/fusion,
+  profit %, fusions/day and profit/day, with the Bazaar page's ranges. Ranges whose points
+  are an hour or more apart use hourly mean prices.
+
+The page reloads its list every 60 s (the patient list is large).
 
 ## Polling
 

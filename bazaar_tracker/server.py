@@ -12,6 +12,13 @@ Endpoints:
   GET /api/ah/underpriced                active BIN listings below value after fees
   GET /crafts                            the craft / forge page
   GET /api/crafts?kind=craft|forge&mode=instant|patient&multi=0|1&user=NAME&profile=ID
+  GET /fusion                            the shard fusion page
+  GET /api/fusion?mode=instant|patient&multi=0|1&reptile=PCT&thin=CUTOFF
+                                         every profitable fusion recipe (thin = hide shards whose
+                                         24h weighted bid/ask ratio is below CUTOFF, a fraction)
+  GET /api/fusion/player?user=NAME&profile=ID   Pure Reptile level from a player's profile
+  GET /api/fusion/series?out=ID&n=N&leaves=ID:QTY,...&mode=...&range=S&width=W
+                                         one fixed recipe's profit history
   GET /login?next=PATH                   the password form
   POST /login                            form fields password, next; sets the session cookie
   GET /logout                            ends the session
@@ -36,7 +43,7 @@ from importlib import resources
 from urllib.parse import parse_qs, quote, urlparse
 
 from . import auth as authmod
-from . import ahdb, ahstats, crafts, db, player, recipes, timeseries
+from . import ahdb, ahstats, crafts, db, fusion, player, recipes, timeseries
 
 log = logging.getLogger("bazaar_tracker")
 
@@ -197,8 +204,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authorised(url):
                 return
         try:
-            if url.path in ("/", "/index.html", "/ah", "/crafts"):
-                name = {"/ah": "ah.html", "/crafts": "crafts.html"}.get(url.path, "index.html")
+            if url.path in ("/", "/index.html", "/ah", "/crafts", "/fusion"):
+                name = {"/ah": "ah.html", "/crafts": "crafts.html", "/fusion": "fusion.html"}.get(url.path, "index.html")
                 page = resources.files("bazaar_tracker").joinpath("web/" + name).read_bytes()
                 self._send(200, page, "text/html; charset=utf-8")
             elif url.path == "/api/ah/latest":
@@ -213,6 +220,12 @@ class Handler(BaseHTTPRequestHandler):
                         conn, key, None if rng in ("", "all") else int(rng))})
             elif url.path == "/api/crafts":
                 self._json(self._crafts(qs))
+            elif url.path == "/api/fusion":
+                self._send(200, self._fusion(qs), "application/json")
+            elif url.path == "/api/fusion/player":
+                self._json(self._fusion_player(qs))
+            elif url.path == "/api/fusion/series":
+                self._json(self._fusion_series(qs))
             elif url.path == "/favicon.ico":
                 self._send(204, b"", "image/x-icon")
             elif url.path == "/api/latest":
@@ -322,6 +335,88 @@ class Handler(BaseHTTPRequestHandler):
                 "recipes_at": data.get("fetched_at"), "tax_pct": self.tax_pct,
                 "player": info, "rows": rows}
 
+    # ---------------- shard fusion ----------------
+
+    def _fusion(self, qs) -> bytes:
+        arg = lambda k, d="": (qs.get(k) or [d])[0]
+        mode = "patient" if arg("mode") == "patient" else "instant"
+        multi = arg("multi") in ("1", "true")
+        reptile = min(max(float(arg("reptile", "0") or 0), 0.0), 100.0)
+        thin_s = arg("thin")
+        cutoff = float(thin_s) if thin_s else None
+        try:
+            data = fusion.load(self.cache_dir)
+        except Exception as e:
+            return json.dumps({"error": f"couldn't load fusion data: {e}", "rows": []}).encode()
+        with self._conn() as conn:
+            bz_ts = conn.execute("SELECT MAX(ts) FROM snapshots").fetchone()[0]
+            ck = ("fusion", self.db_path, bz_ts, data["fetched_at"], mode, multi, reptile, cutoff, self.tax_pct)
+            with _cache_lock:
+                if ck in _cache:
+                    return _cache[ck]
+            bz = crafts.bazaar_prices(conn)
+            thin = fusion.thin_shards(fusion.weighted_ratios(conn, self.tax_pct), cutoff) if cutoff is not None else None
+        rows = fusion.profitable(data, bz, tax_pct=self.tax_pct, mode=mode, reptile_pct=reptile,
+                                 multi=multi, thin=thin)
+        used = {x for r in rows for x in (r["out"], r["a"], r["b"])}
+        used |= {l[0] for r in rows for l in r.get("leaves", ())}
+        used |= {s[k] for r in rows for s in r.get("steps", ()) for k in (0, 1, 2)}
+        body = json.dumps({
+            "mode": mode, "multi": multi, "reptile": reptile, "thin": cutoff, "tax_pct": self.tax_pct,
+            "bazaar_ts": bz_ts, "data_at": data["fetched_at"],
+            "warnings": (data["warnings"] or []) + fusion.bazaar_warnings(data, bz),
+            "rejected": data.get("rejected"), "cached_errors": data.get("cached_errors"),
+            "n_thin": len(thin) if thin is not None else None,
+            "shards": {x: {k: data["shards"][x][k] for k in ("id", "name", "rarity")}
+                       for x in used if x in data["shards"]},
+            "rows": [_round(r) for r in rows],
+        }, separators=(",", ":")).encode()
+        with _cache_lock:
+            for k in [k for k in _cache if isinstance(k, tuple) and k[0] == "fusion"
+                      and k[1:4] != ck[1:4]]:
+                del _cache[k]
+            _cache[ck] = body
+        return body
+
+    def _fusion_player(self, qs) -> dict:
+        arg = lambda k, d="": (qs.get(k) or [d])[0]
+        user, profile_id = arg("user").strip(), arg("profile").strip()
+        if not user:
+            return {"error": "no username"}
+        try:
+            data = fusion.load(self.cache_dir)
+            uuid, name, profs = self.players.profiles(user)
+            if not profs:
+                raise player.PlayerError(f"{name} has no SkyBlock profiles")
+            prof = next((p for p in profs if p.get("profile_id") == profile_id), None) \
+                or next((p for p in profs if p.get("selected")), profs[0])
+        except player.PlayerError as e:
+            return {"error": str(e)}
+        except Exception as e:
+            return {"error": f"couldn't load fusion data: {e}"}
+        member = (prof.get("members") or {}).get(uuid) or {}
+        return {"name": name, "profile": prof.get("profile_id"),
+                "profiles": [{"id": p.get("profile_id"), "name": p.get("cute_name"),
+                              "selected": bool(p.get("selected"))} for p in profs],
+                **fusion.reptile_from_profile(member, data.get("levelling") or {})}
+
+    def _fusion_series(self, qs) -> dict:
+        arg = lambda k, d="": (qs.get(k) or [d])[0]
+        out = arg("out").upper()
+        n_eff = float(arg("n", "1"))
+        leaves: dict[str, float] = {}
+        for part in filter(None, arg("leaves").split(",")):
+            pid, _, q = part.rpartition(":")
+            leaves[pid.upper()] = leaves.get(pid.upper(), 0.0) + float(q)
+        if not out or not leaves or n_eff <= 0 or any(q <= 0 for q in leaves.values()):
+            raise ValueError("need out, n > 0 and leaves=ID:QTY,...")
+        rng = arg("range", "all")
+        with self._conn() as conn:
+            return fusion.series(conn, out=out, n_eff=n_eff, leaves=leaves,
+                                 mode="patient" if arg("mode") == "patient" else "instant",
+                                 tax_pct=self.tax_pct, range_s=None if rng in ("", "all") else int(rng),
+                                 width=int(arg("width", "1000")))
+
     def _ah_market(self, conn, ts):
         ck = ("ahmarket", self.ah_db, ts)
         with _cache_lock:
@@ -339,6 +434,17 @@ class Handler(BaseHTTPRequestHandler):
         # may be writing to the same file (WAL mode allows that).
         conn = db.connect(self.db_path)
         return _Closing(conn)
+
+
+def _round(row: dict) -> dict:
+    """Floats to 6 significant figures (whole coins from 1e6 up), to keep big bodies small."""
+    def r(v):
+        if isinstance(v, float):
+            return float(f"{v:.6g}") if abs(v) < 1e6 else round(v)
+        if isinstance(v, list):
+            return [r(x) for x in v]
+        return v
+    return {k: r(v) for k, v in row.items()}
 
 
 class _Closing:
